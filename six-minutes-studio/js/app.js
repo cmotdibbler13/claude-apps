@@ -47,6 +47,7 @@ import { approvePart2, part2InFlight, alreadyText } from "./part2run.js";
 import { createFilm, currentDraft, part1Busy, writeScript, redoOne, editClip, editLists, restoreDraft, setPicks, approvePart1 } from "./part1run.js";
 import { filmFolders, takenPrefixes, briefsIn, addBrief } from "./part1setup.js";
 import { clipList } from "./part1script.js";
+import { loadItems, findPictures, usePicture, addPicture } from "./archiverun.js";
 import * as newFilmView from "./ui/newfilm.js";
 import { part1Model, listRows, listFromRows, LISTS } from "./ui/part1.js";
 import * as filmsView from "./ui/films.js";
@@ -276,12 +277,14 @@ async function renderNow() {
       lineScript: r.lineScript ?? null, transcript: r.transcript ?? null, transcriptAt: r.transcript ? r.transcriptAt ?? null : undefined,
       onCamera: { estimates: estimatesView(), photosOk: !!r.oc.photosOk, ui: r.oc },
       part2Ui: part2UiNow(),
+      archiveUi: archiveUiNow(),
       role: app.settings?.role ?? "desktop", localTools: app.settings?.localTools ?? [],
     });
     r.paceSource = model.mix?.pacing?.source ?? null;
     // No voiceover player in the review now (a rejoin is running, or the mix is current): stop the old one, unseen.
     if (!model.mix?.pacing?.player && players.review.el) dropPlayer("review");
     paint("review", $("view-review"), model, reviewView, reviewActions);
+    loadThumbs(model.archive?.files ?? []);
     attachFollow();
     // A ‖ just opened: its menu takes the focus (Escape closes it).
     if (r.focusMenu) { r.focusMenu = false; document.querySelector("#view-review .pmenu .pop")?.focus(); }
@@ -484,6 +487,8 @@ async function openReview(dir) {
   }
   showView("review");
   refreshI2v();
+  const p1 = part1Now();
+  if (!p1 || p1.approved) loadArchive();
   // One free check so the Stable Audio chip is right when Small SFX is already running or was stopped by hand.
   if (app.starter) Promise.resolve(app.starter.refresh(app.host)).catch(() => {}).then(() => render());
 }
@@ -1215,6 +1220,7 @@ async function approvePart1Now() {
   app.films = await scanFilms(app.host, app.root);
   app.film = app.films.find((f) => f.dir === dir) ?? app.film;
   r.lineScript = null; r.narration = null;
+  loadArchive();
   refreshNarration().finally(() => render());
 }
 
@@ -1276,8 +1282,73 @@ const part1Actions = {
   approve: p1(() => { approvePart1Now(); }),
 };
 
+// ---- Archive pictures (Part 2): this film's search results, thumbnails and the row states live in app.review.arch,
+// so they go when the review closes. One search or pick per item at a time; a failure shows in its row.
+const archUi = () => (app.review.arch ??= { results: new Map(), busy: new Set(), errors: new Map(), changing: new Set(), words: new Map(),
+  adding: { item: "", words: "", where: "" }, thumbUrls: new Map(), thumbLoading: new Set() });
+const archCtx = () => ({ host: app.host, store: app.store, film: { dir: app.film?.dir, title: app.film?.title ?? "" } });
+const archiveUiNow = () => {
+  const a = archUi();
+  return { results: a.results, busy: a.busy, errors: a.errors, ui: { thumbUrls: a.thumbUrls, changing: a.changing, words: a.words, adding: a.adding } };
+};
+
+// The archive list is read when a film's review opens; an error shows in the section, never blocks the review.
+async function loadArchive() {
+  const r = app.review, a = archUi();
+  if (!app.store) return;
+  a.errors.delete("load");
+  try { await loadItems(archCtx()); } catch (e) { console.error(e); if (app.review === r) a.errors.set("load", `Couldn't read the archive list: ${msg(e)}`); }
+  if (app.review === r) render();
+}
+
+// Preview URLs for the thumbnails and picked pictures, once each; the review re-renders as each arrives.
+function loadThumbs(files) {
+  const r = app.review, a = archUi();
+  for (const f of files) {
+    if (a.thumbUrls.has(f) || a.thumbLoading.has(f)) continue;
+    a.thumbLoading.add(f); // kept on a failure: the grey box stays, with no retry loop
+    toBlobUrl(app.host, f).then((url) => { if (app.review === r) { a.thumbUrls.set(f, url); render(); } }, (e) => console.error(e));
+  }
+}
+
+async function archRun(id, fn) {
+  const r = app.review, a = archUi();
+  if (a.busy.has(id) || !app.store) return;
+  a.busy.add(id); a.errors.delete(id);
+  render();
+  try { await fn(archCtx(), a); } catch (e) { console.error(e); if (app.review === r) a.errors.set(id, msg(e)); }
+  finally { a.busy.delete(id); if (app.review === r) render(); }
+}
+
+const archiveActions = {
+  // words: Jon's searches from the words box (Search again); none: the saved words, else Claude's.
+  find: (id, words) => archRun(id, async (c, a) => {
+    await findPictures(c, id, a.results, words?.length ? { words } : {});
+    a.words.delete(id);
+  }),
+  use(id, pageid) {
+    const res = archUi().results.get(id)?.find((x) => x.pageid === pageid);
+    if (res) archRun(id, async (c, a) => { await usePicture(c, id, res); a.changing.delete(id); });
+  },
+  change(id) { const a = archUi(); if (a.changing.has(id)) a.changing.delete(id); else a.changing.add(id); render(); },
+  editWords(id, text) { archUi().words.set(id, text); },
+  addField(k, v) { archUi().adding[k] = v; },
+  async add({ item, words, where }) {
+    const r = app.review, a = archUi();
+    a.errors.delete("add");
+    if (!item) { a.errors.set("add", "Say what the picture is."); render(); return; }
+    if (!app.store || a.addingNow) return;
+    a.addingNow = true;
+    try { await addPicture(archCtx(), { item, words, where }); a.adding = { item: "", words: "", where: "" }; }
+    catch (e) { console.error(e); if (app.review === r) a.errors.set("add", msg(e)); }
+    finally { a.addingNow = false; if (app.review === r) render(); }
+  },
+  openThumb: (path) => { if (path) openFull(app.host, path).catch((e) => console.error(e)); },
+};
+
 const reviewActions = {
   part1: part1Actions,
+  archive: archiveActions,
   makeShotList: () => { makeShotList(); },
   approvePart2: () => { approvePart2Now(); },
   copyMessage: (text, box) => { copyMessage(text, box); },

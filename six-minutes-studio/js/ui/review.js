@@ -11,6 +11,7 @@ import { onCameraModel, onCameraSection, costLabel, STALE_PORTRAIT, ON_CAMERA } 
 import { clipLock, lineLengthS, clipSeconds, onCameraConflict, VOICEOVER_CHANGED } from "../presenter.js";
 import { part2Model, part2Bar } from "./part2.js";
 import { part1Section } from "./part1.js";
+import { archiveModel, archiveSection } from "./archive.js";
 import { MAKE_ON_DESKTOP } from "../labels.js";
 import { sendsToDesktop } from "../computer.js";
 
@@ -178,9 +179,10 @@ function narrationSection(n, actions) {
 
 // lineScript/transcript: the film's parsed line script and last good join's transcript (On camera, clip locks).
 // onCamera: { estimates, photosOk, ui } for the On camera step (oncamera.onCameraModel).
+// archiveUi: { results, busy, errors, ui } for Archive pictures (archive.archiveModel).
 // part1: the Part 1 step (part1.part1Model), passed while the film has no Part 1 handover. Until it is approved the
 // review shows only the film heading and that step; once approved the step stays above the Part 2 sections.
-export function reviewModel({ part1 = null, film, state, layout = "script", making = false, listError = null, cardErrors = new Map(), pending = new Set(), noteFor = null, openError = null, prefError = null, i2v = null, removeFor = null, narration = null, playing = null, paused = false, audio, sa = null, audioUi = {}, mixUi = {}, lineScript = null, transcript = null, transcriptAt, onCamera = {}, part2Ui = {}, role = "desktop", localTools = [] }) {
+export function reviewModel({ part1 = null, film, state, layout = "script", making = false, listError = null, cardErrors = new Map(), pending = new Set(), noteFor = null, openError = null, prefError = null, i2v = null, removeFor = null, narration = null, playing = null, paused = false, audio, sa = null, audioUi = {}, mixUi = {}, lineScript = null, transcript = null, transcriptAt, onCamera = {}, part2Ui = {}, archiveUi = {}, role = "desktop", localTools = [] }) {
   if (openError) return { openFailed: true, dir: openError.dir, title: openError.title, message: `Couldn't open ${openError.title}: ${openError.message}` };
   if (!film) return { noFilm: true };
   if (part1 && !part1.approved) return { noFilm: false, part1Only: true, title: film.title, eyebrow: `${film.title} / Part 1 script / review`, part1 };
@@ -212,6 +214,7 @@ export function reviewModel({ part1 = null, film, state, layout = "script", maki
     mix: mixModel({ state, narration, pending, cardErrors, noteFor, playing, settings: mixUi.settings ?? {}, jobs: mixUi.jobs ?? [], ui: mixUi.ui ?? {}, pacingUi: mixUi.pacing ?? {} }),
     summary: summarize(shots), // b-roll only: clips are counted in On camera
     part2: part2Model({ state, ui: part2Ui }),
+    archive: archiveModel({ archive: state?.archive, ...archiveUi }),
     noteFor,
     onCamera: onCam,
     cards: shots.map(cardFor),
@@ -328,6 +331,7 @@ export function card(c, model, actions) {
       controls(c, model, actions)));
 }
 
+const archiveEl = (model, actions) => (model.archive ? [archiveSection(model.archive, actions.archive ?? {})] : []);
 const onCameraEl = (model, actions) => (model.onCamera ? [onCameraSection(model.onCamera, actions, (c) => card(c, model, actions))] : []);
 
 export function render(el, model, actions) {
@@ -362,7 +366,7 @@ export function render(el, model, actions) {
   ].filter(Boolean);
   if (model.needsShotList) {
     el.replaceChildren(...head, ...(model.narration ? [narrationSection(model.narration, actions)] : []), ...audioSections(model.audio, actions), mixSection(model.mix, actions),
-      ...onCameraEl(model, actions),
+      ...onCameraEl(model, actions), ...archiveEl(model, actions),
       foldable(h("section", { class: "broll", "aria-label": "B-roll" }, h("div", { class: "h2row" }, h("h2", { text: "B-roll" })), h("div", { class: "panel" },
       h("p", { text: "This film has no shot list yet. Claude reads the script and part1_handover.md and plans the b-roll." }),
       btn(model.making ? "Making the shot list\u2026" : "Make shot list", () => actions.makeShotList(), { disabled: model.making }),
@@ -382,6 +386,6 @@ export function render(el, model, actions) {
     ? h("div", { class: "cards" }, model.cards.map((c) => card(c, model, actions)))
     : h("div", { class: "script" }, model.cards.map((c) => h("div", { class: "shot" }, h("blockquote", { class: "line", text: c.line }), card(c, model, actions))));
   el.replaceChildren(...head, ...(model.narration ? [narrationSection(model.narration, actions)] : []), ...audioSections(model.audio, actions), mixSection(model.mix, actions),
-    ...onCameraEl(model, actions), sum,
+    ...onCameraEl(model, actions), sum, ...archiveEl(model, actions),
     foldable(h("section", { class: "broll", "aria-label": "B-roll" }, h("div", { class: "h2row" }, h("h2", { text: "B-roll" }), toggle), body), "B-roll"));
 }

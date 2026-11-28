@@ -398,3 +398,28 @@ textarea{width:100%;background:var(--s0);color:var(--ink);border:1px solid var(-
 .fixpick.on{border-color:var(--brass)}
 .fixtype{display:flex;flex-wrap:wrap;gap:8px;align-self:stretch;align-items:center}
 .fixpath{flex:1 1 16em;background:var(--s0);color:var(--ink);border:1px solid var(--rule);font:13px Inter,"Helvetica Neue",Arial,sans-serif;padding:6px 8px}
+/* Review: Archive pictures */
+.arows{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.arow{background:var(--s1);border:1px solid var(--rule);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.arow.ok{border-color:var(--rs)}
+.ahead{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.aitem{font-weight:500;overflow-wrap:anywhere}
+.awhere{font-size:13px;color:var(--mut)}
+.agone{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--eng)}
+.achosen{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start}
+.achosen .abody{flex:1 1 14em;min-width:0;display:flex;flex-direction:column;gap:4px}
+.agrid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.ares{background:var(--s2);border:1px solid var(--rule);padding:8px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.athumb{display:block;width:100%;max-width:220px;aspect-ratio:4/3;background:var(--s0);border:1px solid var(--rule);padding:0;cursor:zoom-in;overflow:hidden}
+.athumb.none{cursor:default}
+.athumb img{width:100%;height:100%;object-fit:contain;display:block}
+.achosen .athumb{width:160px}
+.atitle{font-size:14px;overflow-wrap:anywhere}
+.ameta,.acredit{font-size:12px;color:var(--mut);overflow-wrap:anywhere}
+.abadges{display:flex;flex-wrap:wrap;gap:4px}
+.abadge{font-size:11px;border:1px solid var(--rule);padding:1px 6px;color:var(--lw)}
+.awords{margin-top:0;align-items:center}
+.awords input[type=text],.aadd input[type=text]{flex:1 1 14em;min-width:0;background:var(--s0);color:var(--ink);border:1px solid var(--rule);font:13px Inter,"Helvetica Neue",Arial,sans-serif;padding:6px 8px}
+.aadd{margin-top:12px}
+.aadd .row{align-items:center}
+.amsg{margin:0;font-size:14px;color:var(--tide)}
