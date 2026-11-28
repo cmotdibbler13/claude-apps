@@ -5,6 +5,7 @@ import { proposedCeiling } from "../director/ceiling.js";
 import { VOICEOVER_CHANGED } from "../presenter.js";
 
 export const START = "Let Claude make the film";
+export const CEILING_NEEDED = "Enter the most credits to spend";
 export const RUN_HERE = "Run it here instead";
 export const BADGE = { library: "From the library", higgsfield: "Higgsfield", failed: "Couldn't be made" };
 const STATUS_WORD = { done: "Done", running: "Working", waiting: "Waiting for you", todo: "To do" };
@@ -20,7 +21,11 @@ const doneFile = (t) => (t?.status === "done" && t.file ? t.file : null);
 const media = (file, actions, label) => (file ? mediaEl(file, VIDEO.test(file), actions.preview, label) : null);
 
 function badgeOf(asset, take, d) {
-  if (!take || take.status !== "done") return (asset.takes ?? []).some((t) => t.status === "failed") ? BADGE.failed : null;
+  if (!take || take.status !== "done") {
+    const ts = asset.takes ?? [];
+    const failed = take?.status === "failed" || (!ts.some((t) => t.status === "done" || t.status === "queued" || t.status === "running") && ts.some((t) => t.status === "failed"));
+    return failed ? BADGE.failed : null;
+  }
   if (take.tool === "library" || take.from === "library" || (d.library?.[asset.id]?.match && take.file === d.library[asset.id].match.file)) return BADGE.library;
   return take.tool === "higgsfield" ? BADGE.higgsfield : null;
 }
@@ -51,7 +56,10 @@ function stop1(m, actions) {
   const est = proposedCeiling(d.estimates);
   const ceilingBox = h("input", { type: "number", min: "0", class: "dceil", "aria-label": "Credit ceiling" });
   ceilingBox.value = String(d.ceiling ?? est.total);
-  const approve = btn("Approve the mix", () => actions.approveStop("mix", { ceiling: Number(ceilingBox.value) }), { disabled: hasPortraits && !chosenPortrait });
+  const validCeiling = () => { const v = String(ceilingBox.value ?? "").trim(); return v !== "" && Number.isFinite(Number(v)) && Number(v) > 0; };
+  const approve = btn("Approve the mix", () => { if (validCeiling()) actions.approveStop("mix", { ceiling: Number(ceilingBox.value) }); }, { disabled: (hasPortraits && !chosenPortrait) || !validCeiling() });
+  const needCeiling = h("p", { class: "err", text: CEILING_NEEDED, hidden: validCeiling() });
+  ceilingBox.addEventListener("input", () => { approve.disabled = (hasPortraits && !chosenPortrait) || !validCeiling(); needCeiling.hidden = validCeiling(); });
   return h("div", { class: "dstop" },
     h("h3", { text: STOP_TITLE.mix }),
     mixFile ? h("div", { class: "mplayer" }, actions.audioPlayer?.("mix", mixFile, `${mixFile}#${st.mix.mix.at ?? ""}`, "the first mix")) : null,
@@ -67,6 +75,7 @@ function stop1(m, actions) {
       btn("Another look", () => actions.anotherLook(), { ghost: true }),
       chosenPortrait ? null : h("p", { class: "hist", text: "Choose a portrait before you approve." })) : null,
     h("label", { class: "dceilrow" }, `Up to ${cost(est.total)} credits for pictures and on camera; ${est.unknown} cost${est.unknown === 1 ? "" : "s"} unknown `, ceilingBox),
+    needCeiling,
     h("div", { class: "row" }, approve));
 }
 
@@ -114,8 +123,8 @@ function stop3(m, actions) {
 function ceilingStop(m, actions) {
   const need = m.state.director.raiseNeed;
   return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.ceiling }),
-    h("p", { text: `The next job needs ${cost(need)} more credits.` }),
-    h("div", { class: "row" }, btn(`Raise by ${cost(need)}`, () => actions.raise(need)), btn("Pause", () => actions.pause(), { ghost: true })));
+    h("p", { text: Number.isFinite(need) && need > 0 ? `The next job needs ${cost(need)} more credits.` : "The next job's cost isn't known." }),
+    h("div", { class: "row" }, Number.isFinite(need) && need > 0 ? btn(`Raise by ${cost(need)}`, () => actions.raise(need)) : null, btn("Pause", () => actions.pause(), { ghost: true })));
 }
 
 const STOPS = { mix: stop1, sheet: stop2, oncam: stop3, ceiling: ceilingStop };

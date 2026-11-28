@@ -121,3 +121,48 @@ test("stop 3 shows clips with sync line and the three buttons", () => withDom(()
   click(byText(el, "Drop (voice-over instead)")[0]);
   assert.deepEqual(calls, [["keep", "TC-2"], ["drop", "TC-1"]]);
 }));
+
+test("badges: library take, and Couldn't be made only when nothing usable or queued", () => withDom(() => {
+  const a = (id, i, takes, chosen = 1) => ({ id, kind: "broll", line: `Line ${id}`, lineIndex: i, chosen, takes });
+  const st = { assets: [
+    a("A", 1, [take(1, "a.mp4", { tool: "library" })]),
+    a("B", 2, [{ n: 1, status: "failed" }, { n: 2, status: "running" }], 2),
+    a("C", 3, [{ n: 1, status: "failed" }, take(2, "c.png")], 2),
+    a("D", 4, [{ n: 1, status: "failed" }]),
+  ] };
+  const el = render(mk(dir({ stop: "sheet" }), st));
+  const heads = all(el, (x) => x.className === "dhead").map(textOf);
+  assert.match(heads[0], /From the library/);
+  assert.doesNotMatch(heads[1], /Couldn't/);
+  assert.doesNotMatch(heads[2], /Couldn't/);
+  assert.match(heads[3], /Couldn't be made/);
+}));
+
+test("stop 1: ceiling must be a positive number; no portraits needed without portraits", () => withDom(() => {
+  const calls = [];
+  const el = render(mk(dir({ stop: "mix", ceiling: 5 }), { audio: { score: { chosen: 1, takes: [take(1, "a.mp3")] } } }), calls);
+  const ok = byText(el, "Approve the mix")[0];
+  assert.ok(!ok.disabled);
+  const box = all(el, (x) => x.tag === "input")[0];
+  for (const bad of ["", "0", "-3", "abc"]) {
+    box.value = bad;
+    for (const f of box.listeners.input ?? []) f({});
+    assert.equal(ok.disabled, true, `value ${JSON.stringify(bad)}`);
+    click(ok);
+  }
+  assert.deepEqual(calls, []);
+  box.value = "7";
+  for (const f of box.listeners.input ?? []) f({});
+  assert.ok(!ok.disabled);
+  click(ok);
+  assert.deepEqual(calls, [["approveStop", "mix", { ceiling: 7 }]]);
+}));
+
+test("ceiling stop with an unknown need has no Raise button", () => withDom(() => {
+  const calls = [];
+  const el = render(mk(dir({ stop: "ceiling", raiseNeed: null })), calls);
+  assert.match(textOf(el), /The next job's cost isn't known\./);
+  assert.equal(buttons(el).filter((b) => /^Raise/.test(textOf(b))).length, 0);
+  click(byText(el, "Pause")[1] ?? byText(el, "Pause")[0]);
+  assert.ok(calls.every((c) => c[0] !== "raise"));
+}));
