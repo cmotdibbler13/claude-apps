@@ -6,7 +6,10 @@ import { tool } from "../toolpaths.js";
 
 const FFMPEG_MS = 2 * 60 * 1000;
 const FRACTIONS = [0.1, 0.5, 0.9];
-const IS_PICTURE = /\.(png|jpe?g)$/i;
+const IS_PICTURE = /\.(png|jpe?g|webp)$/i;
+const DEFAULT_MAX_IMAGES = 6;
+// Which of the three stills (10%, 50%, 90%) to make when fewer are wanted; the file keeps its full-set number.
+const WHICH = { 1: [1], 2: [0, 2], 3: [0, 1, 2] };
 export const NO_PICTURES_REASON = "Claude couldn't look at the pictures, so pick at the contact sheet.";
 
 export const PICK_INSTRUCTIONS = [
@@ -28,10 +31,10 @@ export function stillArgs(file, out, atS) {
 
 const round = (x) => Math.round(x * 100) / 100;
 
-export async function stillsFor(host, file, { lengthS, outBase }) {
+export async function stillsFor(host, file, { lengthS, outBase, count = 3 }) {
   if (IS_PICTURE.test(file)) return [file];
   const outs = [];
-  for (let i = 0; i < FRACTIONS.length; i++) {
+  for (const i of WHICH[Math.min(3, Math.max(1, count))]) {
     const out = `${outBase}_s${i + 1}.png`;
     if (!(await host.fs.exists(out))) {
       const r = await runProcess(host, tool("ffmpeg"), stillArgs(file, out, round(lengthS * FRACTIONS[i])), { timeout: FFMPEG_MS });
@@ -50,15 +53,29 @@ function checkPick(out, ns, { goodEnough }) {
   if (goodEnough && typeof out.goodEnough !== "boolean") throw new Error("Claude didn't say whether the pick is good enough.");
 }
 
-export async function pickTake(host, { asset, takes, dir }) {
+async function maxImages(host) {
+  try {
+    const m = Number((await host.claude.limits())?.images?.max);
+    return Number.isFinite(m) && m >= 1 ? Math.floor(m) : DEFAULT_MAX_IMAGES;
+  } catch {
+    return DEFAULT_MAX_IMAGES;
+  }
+}
+
+export async function pickTake(host, { asset, takes: all, dir }) {
+  if (!all?.length) throw new ClaudeError("invalid", "There are no takes to choose from.");
   if (!(await canSendImages(host))) {
+    const takes = all;
     const sorted = [...takes].sort((a, b) => b.n - a.n);
     return { n: sorted[0].n, runnerUp: sorted[1]?.n ?? null, goodEnough: true, reason: NO_PICTURES_REASON };
   }
+  const max = await maxImages(host);
+  const takes = [...all].sort((a, b) => b.n - a.n).slice(0, max).sort((a, b) => a.n - b.n); // newest `max` takes, in order
+  const count = Math.min(3, Math.floor(max / takes.length));
   const paths = [], listed = [];
   for (const t of takes) {
     const base = String(t.file).replace(/\.[^.\\/]+$/, "");
-    const stills = await stillsFor(host, t.file, { lengthS: t.lengthS, outBase: base });
+    const stills = await stillsFor(host, t.file, { lengthS: t.lengthS, outBase: base, count });
     listed.push({ n: t.n, tool: t.tool, stills: stills.map((_, i) => paths.length + i + 1) });
     paths.push(...stills);
   }

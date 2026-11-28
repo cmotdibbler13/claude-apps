@@ -120,3 +120,35 @@ test("score pick must be one of the takes", async () => {
   const t = setup({ answer: () => ({ pick: 5, runnerUp: null, reason: "x" }) });
   await assert.rejects(pickScore(t.host, { brief: "b", filmS: 1, takes: scoreTakes }), (e) => e.code === "invalid");
 });
+
+test("stills per take follow the image limit", async () => {
+  const four = [1, 2, 3, 4].map((n) => ({ n, tool: "comfy", file: DIR + `\\T${n}.mp4`, lengthS: 10 }));
+  const t = setup({ answer: () => ({ pick: 4, runnerUp: 3, reason: "ok", goodEnough: true }) });
+  t.host.limitsScript(() => ({ images: { max: 6 } }));
+  for (const x of four) await t.host.fs.write(x.file, "v");
+  await pickTake(t.host, { asset, takes: four, dir: DIR });
+  assert.equal(t.asks[0].opts.images.length, 4); // 1 still each, the middle one
+  assert.deepEqual(t.procs.map((p) => p.args[p.args.indexOf("-ss") + 1]), ["5", "5", "5", "5"]);
+});
+
+test("more takes than the limit: only the newest are compared", async () => {
+  const four = [1, 2, 3, 4].map((n) => ({ n, tool: "comfy", file: DIR + `\\T${n}.png`, lengthS: 0 }));
+  const t = setup({ answer: () => ({ pick: 3, runnerUp: 4, reason: "ok", goodEnough: true }) });
+  t.host.limitsScript(() => ({ images: { max: 2 } }));
+  for (const x of four) await t.host.fs.write(x.file, png);
+  await pickTake(t.host, { asset, takes: four, dir: DIR });
+  assert.equal(t.asks[0].opts.images.length, 2);
+  assert.doesNotMatch(t.asks[0].input, /"n":1,|"n":2,/);
+});
+
+test("a webp take is its own still", async () => {
+  const t = setup();
+  assert.deepEqual(await stillsFor(t.host, DIR + "\\a.webp", { lengthS: 0, outBase: DIR + "\\a" }), [DIR + "\\a.webp"]);
+});
+
+test("no takes: same error whether or not pictures can be sent", async () => {
+  for (const images of [true, false]) {
+    const t = setup({ images });
+    await assert.rejects(pickTake(t.host, { asset, takes: [], dir: DIR }), (e) => e instanceof ClaudeError && e.code === "invalid");
+  }
+});
