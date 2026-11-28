@@ -3,7 +3,7 @@
 // One try per request: a refusal is never retried; the item is handed over with its links instead.
 import { join } from "./paths.js";
 import { commonsSearch, curlGet } from "./commons.js";
-import { scriptItems, legacyItems, syncItems, addItem, slug, freeName, writeArchiveFiles } from "./archive.js";
+import { scriptItems, legacyItems, syncItems, addItem, slug, freeName, writeArchiveFiles, saveAsNames } from "./archive.js";
 import { searchWords, clipsForWords } from "./archiveclaude.js";
 
 const MAX = 8;
@@ -23,9 +23,11 @@ const baseName = (p) => String(p).split(/[\\/]/).pop();
 
 async function legacyList(host, dir) {
   let names = [];
-  try { names = (await host.fs.list(dir)).filter((f) => f.isFile && /_script\.md$/i.test(f.name)).map((f) => f.name).sort(); } catch { return []; }
+  try { names = (await host.fs.list(dir)).filter((f) => f.isFile && /_script\.md$/i.test(f.name)).map((f) => f.name).sort(); }
+  catch (e) { console.error("Archive: couldn't list the film folder for a script", e); return []; }
   if (!names.length) return [];
-  try { return legacyItems(await host.fs.read(join(dir, names[0]), "utf8")); } catch { return []; }
+  try { return legacyItems(await host.fs.read(join(dir, names[0]), "utf8")); }
+  catch (e) { console.error(`Archive: couldn't read ${names[0]}`, e); return []; }
 }
 
 export async function loadItems(ctx) {
@@ -61,7 +63,7 @@ export async function findPictures(ctx, id, results, { words } = {}) {
   let refused = false;
   for (const w of searches) {
     try {
-      const r = await commonsSearch(host, w);
+      const r = await commonsSearch(host, w, { tmpDir: join(store.dir, "studio", "tmp") });
       for (const x of r.results) {
         if (merged.length >= MAX || seen.has(x.pageid)) continue;
         seen.add(x.pageid);
@@ -74,14 +76,17 @@ export async function findPictures(ctx, id, results, { words } = {}) {
     }
   }
 
-  // Thumbnails: not after a refusal (no more requests then); a failed one is ignored.
+  // Thumbnails: not after a refusal (no more requests then), including a refused thumbnail (the item is not marked
+  // refused; the rest show grey boxes); a thumbnail that fails otherwise is ignored.
   const thumbDir = join(store.dir, "studio", "tmp", "archive_thumbs");
   await host.fs.mkdir(thumbDir);
+  let stop = refused;
   for (const r of merged) {
     const p = join(thumbDir, `${r.pageid}.jpg`);
     if (await host.fs.exists(p)) { r.thumbFile = p; continue; }
-    if (refused || !r.thumb) continue;
-    if (await download(host, r.thumb, p, T_THUMB)) r.thumbFile = p;
+    if (stop || !r.thumb) continue;
+    const d = await download(host, r.thumb, p, T_THUMB);
+    if (d.ok) r.thumbFile = p; else if (d.refused) stop = true;
   }
 
   const was = !!store.state.archive.items.find((i) => i.id === id)?.refused;
@@ -97,10 +102,10 @@ async function download(host, url, target, timeout) {
   const part = `${target}.part`;
   const r = await curlGet(host, url, { timeout, out: part });
   if (r.ok) {
-    try { await host.fs.rename(part, target); return true; } catch { /* treated as a failure */ }
+    try { await host.fs.rename(part, target); return { ok: true, refused: false }; } catch { /* treated as a failure */ }
   }
   try { if (await host.fs.exists(part)) await host.fs.trash(part); } catch { /* best effort */ }
-  return false;
+  return { ok: false, refused: !!r.refused };
 }
 
 const urlExt = (u) => {
@@ -111,7 +116,7 @@ const urlExt = (u) => {
 
 export function sourceOf(result) {
   const large = result.mime === "image/tiff" || Number(result.size) > BIG_BYTES;
-  if (large && result.big) return { url: result.big, ext: ".jpg" };
+  if (large && result.big) return { url: result.big, ext: urlExt(result.big) }; // a TIFF's thumb is .jpg; a PNG's stays .png
   return { url: result.original, ext: urlExt(result.original) };
 }
 
@@ -122,9 +127,11 @@ export async function usePicture(ctx, id, result) {
   const dir = join(store.dir, "archive");
   await host.fs.mkdir(dir);
   const target = await freeName(host, dir, slug(it.item), ext);
-  const ok = await download(host, url, target, T_DOWNLOAD);
+  const { ok } = await download(host, url, target, T_DOWNLOAD);
   const file = ok ? target : null;
-  await withItem(store, id, (x) => {
+  let taken = [];
+  if (!ok) { try { taken = (await host.fs.list(dir)).map((f) => f.name); } catch { /* none */ } }
+  await withItem(store, id, (x, s) => {
     const n = (x.picks ?? []).reduce((m, p) => Math.max(m, Number(p.n) || 0), 0) + 1;
     x.picks = [...(x.picks ?? []), {
       n, file, pageid: result.pageid, title: result.title, author: result.author, licence: result.licence, licenceUrl: result.licenceUrl,
@@ -132,6 +139,9 @@ export async function usePicture(ctx, id, result) {
     }];
     x.chosen = n;
     x.handedOver = !ok;
+    if (ok) x.refused = false; // the picture is saved: nothing left to hand over
+    // A handed-over pick keeps the Save as name it gets now, so it doesn't move once Jon saves the file there.
+    else x.picks.at(-1).saveAs = baseName(saveAsNames(s.archive, { dir: store.dir }, { taken }).get(id));
   });
   await writeFiles(ctx);
   await store.log(ok ? `Archive: ${id} saved ${baseName(target)}` : `Archive: ${id} handed over`);

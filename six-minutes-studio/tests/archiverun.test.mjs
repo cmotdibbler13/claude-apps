@@ -5,7 +5,8 @@ import { FakeHost } from "./fake-host.mjs";
 import { openFilm } from "../js/store.js";
 import { API } from "../js/commons.js";
 import { WORDS_INSTRUCTIONS } from "../js/archiveclaude.js";
-import { loadItems, findPictures, usePicture, addPicture } from "../js/archiverun.js";
+import { loadItems, findPictures, usePicture, addPicture, sourceOf } from "../js/archiverun.js";
+import { writeArchiveFiles } from "../js/archive.js";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/commons_search.json", import.meta.url), "utf8"));
 const DIR = "S:\\Youtube video ideas\\Orkney";
@@ -33,8 +34,9 @@ function curl(host, route) {
     const out = oi >= 0 ? args[oi + 1] : null;
     host.calls.push({ cmd, url, out });
     const r = { status: 200, body: "", code: 0, write: true, ...route(url, host.calls.length) };
-    if (out && r.write) host.files.set(out, "BYTES");
-    p.out(`${r.body}\n${r.status}`);
+    // Real curl: with -o the body goes to the file and stdout carries only the -w status.
+    if (out && r.write) host.files.set(out, r.body || "BYTES");
+    p.out(out ? `\n${r.status}` : `${r.body}\n${r.status}`);
     p.exit(r.code);
   });
 }
@@ -271,4 +273,75 @@ test("unknown item ids throw", async () => {
   await loadItems(ctx);
   await assert.rejects(findPictures(ctx, "A9", new Map(), {}), /A9/);
   await assert.rejects(usePicture(ctx, "A9", {}), /A9/);
+});
+
+// ---- final review fixes ----
+
+test("F1a: a refused item that then gets a picture is no longer refused or handed over", async () => {
+  const { ctx, store, host } = await setup();
+  await loadItems(ctx);
+  curl(host, (url, n) => (n === 1 ? { body: JSON.stringify(fixture) } : { status: 429, body: "slow down" }));
+  const out = await findPictures(ctx, "A1", new Map(), {});
+  assert.equal(out.refused, true);
+  curl(host, () => ({}));
+  const got = await usePicture(ctx, "A1", out.results[0]);
+  assert.ok(got.file);
+  assert.equal(store.state.archive.items[0].refused, false);
+  assert.ok(!txt(host, `${ARCH}\\images_to_download.md`).includes("## Smeaton"));
+});
+
+test("F2: the search reply is read from a file in studio\\tmp, not from stdout", async () => {
+  const { ctx, host } = await setup();
+  await loadItems(ctx);
+  curl(host, (url) => (url.startsWith(API) ? { body: JSON.stringify(fixture) } : {}));
+  const out = await findPictures(ctx, "A1", new Map(), { words: ["only one"] });
+  assert.match(String(api(host)[0].out), /^S:\\Youtube video ideas\\Orkney\\studio\\tmp\\commons_search_\d+\.json$/);
+  assert.deepEqual(out.results.map((r) => r.pageid), [1002, 1001, 1007]);
+  assert.equal(out.refused, false);
+});
+
+test("F3: a refused thumbnail stops the thumbnails; the item is not refused", async () => {
+  const { ctx, store, host } = await setup();
+  await loadItems(ctx);
+  curl(host, (url) => (url.startsWith(API) ? { body: JSON.stringify(fixture) } : { status: 429, body: "" }));
+  const out = await findPictures(ctx, "A1", new Map(), { words: ["only one"] });
+  assert.equal(host.calls.length, 2);
+  assert.equal(out.refused, false);
+  assert.ok(out.results.every((r) => r.thumbFile === undefined));
+  assert.equal(store.state.archive.items[0].refused, false);
+});
+
+test("M1: a handed-over pick records its Save as name; it stays put once Jon saves it", async () => {
+  const { ctx, store, host } = await setup();
+  await loadItems(ctx);
+  await host.fs.mkdir(ARCH);
+  await host.fs.write(`${ARCH}\\smeatons_1759_eddystone_lighthouse.jpg`, "JON'S OWN");
+  curl(host, () => ({ status: 403, body: "" }));
+  await usePicture(ctx, "A1", await resultOf(1001));
+  const p = store.state.archive.items[0].picks[0];
+  assert.equal(p.saveAs, "smeatons_1759_eddystone_lighthouse_2.jpg");
+  assert.ok(txt(host, `${ARCH}\\images_to_download.md`).includes(`- Save as: ${ARCH}\\smeatons_1759_eddystone_lighthouse_2.jpg`));
+  await host.fs.write(`${ARCH}\\smeatons_1759_eddystone_lighthouse_2.jpg`, "JON SAVED IT");
+  await writeArchiveFiles(host, DIR, store.state.archive, ctx.film);
+  assert.ok(txt(host, `${ARCH}\\images_to_download.md`).includes(`- Save as: ${ARCH}\\smeatons_1759_eddystone_lighthouse_2.jpg`));
+  assert.ok(txt(host, `${ARCH}\\archive_credits.md`).includes("| smeatons_1759_eddystone_lighthouse_2.jpg |"));
+});
+
+test("M2: a PNG over 40 MB saved from big keeps .png; a TIFF's big is .jpg", async () => {
+  const png = { ...(await resultOf(1001)), mime: "image/png", size: 41_000_000, original: "https://upload.wikimedia.org/x/Y.png", big: "https://upload.wikimedia.org/thumb/x/Y.png/4000px-Y.png" };
+  assert.deepEqual(sourceOf(png), { url: png.big, ext: ".png" });
+  const tif = await resultOf(1007);
+  assert.deepEqual(sourceOf(tif), { url: tif.big, ext: ".jpg" });
+});
+
+test("M-T4: a legacy script that can't be read is logged, not swallowed", async () => {
+  const { ctx, host } = await setup({ approved: false });
+  await host.fs.write(`${DIR}\\Orkney_script.md`, "x");
+  const realRead = host.fs.read;
+  host.fs.read = async (p, e) => { if (String(p).endsWith("_script.md")) throw new Error("locked"); return realRead.call(host.fs, p, e); };
+  const seen = [];
+  const realErr = console.error;
+  console.error = (...a) => seen.push(a.map(String).join(" "));
+  try { await loadItems(ctx); } finally { console.error = realErr; host.fs.read = realRead; }
+  assert.ok(seen.some((s) => /locked/.test(s)), JSON.stringify(seen));
 });

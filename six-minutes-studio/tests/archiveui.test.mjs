@@ -227,3 +227,21 @@ test("review: the Part-1-only view leaves the archive section out", () => withDo
   render(el, m, { part1: recorder([]), archive: recorder([]) });
   assert.equal(all(el, (x) => x.attrs?.["aria-label"] === "Archive pictures").length, 0);
 }));
+
+// ---- final review fixes ----
+
+test("F1: the refused message hides over a saved chosen pick, shows while changing or with a handed-over pick", () => {
+  const pick = { n: 1, file: "D:\\F\\archive\\coal.jpg", title: "Coal works", licence: "Public domain", credit: "c" };
+  const a = { items: [item({ refused: true, picks: [pick], chosen: 1 })] };
+  assert.equal(archiveModel({ archive: a }).rows[0].message, null);
+  assert.equal(archiveModel({ archive: a, ui: { changing: new Set(["A1"]) } }).rows[0].message, REFUSED);
+  const ho = { items: [item({ refused: true, handedOver: true, picks: [{ ...pick, file: null }], chosen: 1 })] };
+  assert.equal(archiveModel({ archive: ho }).rows[0].message, REFUSED);
+});
+
+test("M10: an empty author leaves no dangling separator", () => withDom(() => {
+  const results = new Map([["A1", [result({ author: "" })]]]);
+  const el = archiveSection(archiveModel({ archive: { items: [item()] }, results }), recorder([]));
+  const metas = all(el, (x) => x.className === "ameta").map(textOf);
+  assert.deepEqual(metas, ["2400×1600 · Public domain"]);
+}));

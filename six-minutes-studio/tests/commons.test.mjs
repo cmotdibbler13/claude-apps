@@ -39,7 +39,7 @@ test("parseSearch keeps free bitmaps in search order with badges", () => {
   assert.equal(sa.page, "https://commons.wikimedia.org/wiki/File:Eddystone_Rocks_and_lighthouse.jpg");
   assert.equal(sa.original, "https://upload.wikimedia.org/wikipedia/commons/a/ab/Eddystone_Rocks_and_lighthouse.jpg");
   assert.ok(sa.thumb.endsWith("/400px-Eddystone_Rocks_and_lighthouse.jpg"));
-  assert.ok(sa.big.endsWith("/4000px-Eddystone_Rocks_and_lighthouse.jpg"));
+  assert.ok(sa.big.endsWith("/2400px-Eddystone_Rocks_and_lighthouse.jpg")); // min(width, 4000)
   assert.equal(sa.licenceUrl, "https://creativecommons.org/licenses/by-sa/4.0");
   assert.deepEqual([pd.kind, pd.bySa, pd.small, pd.check], ["pd", false, true, null]);
   assert.equal(pd.width, 640);
@@ -50,7 +50,7 @@ test("parseSearch keeps free bitmaps in search order with badges", () => {
 test("TIFF thumbs keep their prefix when widened", () => {
   const t = parseSearch(fixture).results.find((r) => r.pageid === 1007);
   assert.equal(t.mime, "image/tiff");
-  assert.equal(t.big, "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_plan.tif/lossy-page1-4000px-Eddystone_plan.tif.jpg");
+  assert.equal(t.big, "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_plan.tif/lossy-page1-3000px-Eddystone_plan.tif.jpg");
   const f = structuredClone(fixture);
   f.query.pages["1007"].imageinfo[0].thumburl = "https://x.test/odd";
   assert.equal(parseSearch(f).results.find((r) => r.pageid === 1007).big, null);
@@ -129,4 +129,48 @@ test("commonsSearch returns results, empty, or throws refused", async () => {
   await assert.rejects(commonsSearch(host, "x"), (e) => e.refused === true);
   scripted(host, 429);
   await assert.rejects(commonsSearch(host, "x"), (e) => e.refused === true && /429/.test(e.message));
+});
+
+// ---- final review fixes ----
+
+test("M3: big asks for min(width, 4000) px", () => {
+  const f = structuredClone(fixture);
+  f.query.pages["1007"].imageinfo[0].width = 9000;
+  assert.ok(parseSearch(f).results.find((r) => r.pageid === 1007).big.includes("/lossy-page1-4000px-"));
+  assert.ok(parseSearch(fixture).results.find((r) => r.pageid === 1007).big.includes("/lossy-page1-3000px-"));
+});
+
+// curl with -o: the body goes to the file, stdout carries only the status.
+const toFile = (host, status, body, { write = true } = {}) => host.spawnScript((cmd, args, o, p) => {
+  host.seen = [cmd, args, o];
+  const oi = args.indexOf("-o");
+  if (oi >= 0 && write) host.files.set(args[oi + 1], body);
+  p.out(oi >= 0 ? `\n${status}` : `${body}\n${status}`);
+  p.exit(0);
+});
+
+test("F2: commonsSearch with tmpDir reads the reply from <tmpDir>\\commons_search_<n>.json", async () => {
+  const host = new FakeHost();
+  const tmp = "S:\\F\\studio\\tmp";
+  toFile(host, 200, JSON.stringify(fixture) + " ".repeat(60000));
+  const r = await commonsSearch(host, "eddystone", { tmpDir: tmp });
+  assert.equal(r.results.length, 3);
+  const args = host.seen[1];
+  const out = args[args.indexOf("-o") + 1];
+  assert.match(out, /^S:\\F\\studio\\tmp\\commons_search_\d+\.json$/);
+  assert.equal(args[args.indexOf("-w") + 1], "\n%{http_code}");
+});
+
+test("F2: a stale reply file is never read as this search's reply", async () => {
+  const host = new FakeHost();
+  const tmp = "S:\\F\\studio\\tmp";
+  toFile(host, 200, JSON.stringify(fixture));
+  await commonsSearch(host, "a", { tmpDir: tmp });
+  const first = host.seen[1][host.seen[1].indexOf("-o") + 1];
+  for (let i = 0; i < 40; i++) {
+    toFile(host, 200, "", { write: false });
+    const name = await commonsSearch(host, "b", { tmpDir: tmp }).then(() => "ok", (e) => e.refused);
+    assert.equal(name, true);
+  }
+  assert.ok(first);
 });

@@ -47,7 +47,9 @@ export function archiveModel({ archive, results = new Map(), busy = new Set(), e
     const found = results.get(it.id);
     const pick = (it.picks ?? []).find((p) => p.n === it.chosen) ?? null;
     const chosen = pick ? { title: pick.title ?? "", licence: pick.licence ?? "", credit: pick.credit ?? "", file: pick.file ?? null, thumbFile: pickThumb(pick), thumb: thumbOf(pickThumb(pick)) } : null;
-    const message = it.refused ? REFUSED : found && found.length === 0 ? EMPTY : null;
+    // Refused: said while the item has no saved chosen picture, or Jon is changing it.
+    const refusedNow = it.refused && (!pick?.file || changing.has(it.id));
+    const message = refusedNow ? REFUSED : found && found.length === 0 ? EMPTY : null;
     return {
       id: it.id,
       item: it.item ?? "",
@@ -106,7 +108,7 @@ function resultEl(row, r, actions) {
   return h("li", { class: "ares" },
     thumbEl(r.thumb, r.thumbFile, r.title, actions),
     h("div", { class: "atitle", text: r.title }),
-    h("div", { class: "ameta", text: `${r.size} · ${r.licence} · ${r.author}` }),
+    h("div", { class: "ameta", text: [r.size, r.licence, r.author].filter(Boolean).join(" · ") }),
     r.badges.length ? h("div", { class: "abadges" }, r.badges.map((b) => h("span", { class: "abadge", text: b }))) : null,
     btn("Use this", () => actions.use(row.id, r.pageid), { disabled: row.busy }));
 }

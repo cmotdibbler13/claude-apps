@@ -1,6 +1,7 @@
 // Wikimedia Commons: search for archive pictures, judge their licences, build credit lines.
 // Every request is curl through runProcess (argument list, no shell). Nothing is retried.
 import { runProcess } from "./proc.js";
+import { join } from "./paths.js";
 
 export const UA = "SixMinutesStudio/1.0 (documentary tool; Wikimedia API)";
 export const API = "https://commons.wikimedia.org/w/api.php";
@@ -41,10 +42,12 @@ export function creditLine(r) {
   return `${t}, ${r.author || "unknown author"}, ${r.licence}, via Wikimedia Commons`;
 }
 
-// Same file's thumb at 4000 px. TIFF thumbs carry a prefix: .../File.tif/lossy-page1-400px-File.tif.jpg
-function bigOf(u) {
+// Same file's thumb at min(width, 4000) px (Commons may refuse a thumb wider than the file).
+// TIFF thumbs carry a prefix: .../File.tif/lossy-page1-400px-File.tif.jpg
+function bigOf(u, width) {
   const re = /\/((?:lossy-|lossless-)?(?:page\d+-)?)\d+px-([^/]*)$/;
-  return re.test(u) ? u.replace(re, "/$14000px-$2") : null;
+  const w = Math.min(Math.floor(Number(width)) || 4000, 4000);
+  return re.test(u) ? u.replace(re, `/$1${w}px-$2`) : null;
 }
 
 export function parseSearch(json) {
@@ -57,7 +60,7 @@ export function parseSearch(json) {
     if (!l.free) continue;
     const r = {
       pageid: p.pageid, title: p.title, page: ii.descriptionurl, original: ii.url, thumb: ii.thumburl ?? null,
-      big: ii.thumburl ? bigOf(ii.thumburl) : null,
+      big: ii.thumburl ? bigOf(ii.thumburl, ii.width) : null,
       width: ii.width, height: ii.height, size: ii.size, mime: ii.mime,
       author: stripHtml(val(ii.extmetadata, "Artist")), licence: l.name, licenceUrl: val(ii.extmetadata, "LicenseUrl"),
       kind: l.kind, bySa: l.kind === "bysa", small: Number(ii.width) < 1000,
@@ -89,11 +92,24 @@ export async function curlGet(host, url, { timeout, out } = {}) {
 
 const refusal = (why) => Object.assign(new Error(why), { refused: true });
 
-export async function commonsSearch(host, words) {
-  const r = await curlGet(host, searchUrl(words), { timeout: 30000 });
+// With tmpDir the reply is written by curl to <tmpDir>\commons_search_<n>.json and read back, so a long reply can't be
+// cut short on stdout (the process can end before stdout is fully read); stdout then carries only the status.
+// The file is Studio's own: emptied first, so a reply from an earlier search is never read as this one.
+let seq = 0;
+export async function commonsSearch(host, words, { tmpDir } = {}) {
+  let out = null;
+  if (tmpDir) {
+    seq = (seq % 16) + 1;
+    out = join(tmpDir, `commons_search_${seq}.json`);
+    await host.fs.mkdir(tmpDir);
+    await host.fs.write(out, "");
+  }
+  const r = await curlGet(host, searchUrl(words), { timeout: 30000, out });
   if (r.refused || !r.ok) throw refusal(r.why || `HTTP ${r.status}`);
+  let body = r.body;
+  if (out) body = String(await host.fs.read(out, "utf8"));
   let json;
-  try { json = JSON.parse(r.body); } catch { throw refusal("Wikimedia's reply wasn't JSON"); }
+  try { json = JSON.parse(body); } catch { throw refusal("Wikimedia's reply wasn't JSON"); }
   if (!json || typeof json !== "object" || (!json.query && json.batchcomplete === undefined)) throw refusal("Wikimedia's reply wasn't a search result (JSON without query)");
   return parseSearch(json);
 }

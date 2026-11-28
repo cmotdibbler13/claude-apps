@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeHost } from "./fake-host.mjs";
 import { openWebLink } from "../js/archivelinks.js";
-import { linksModel, render } from "../js/ui/links.js";
+import { linksModel, linksFilm, render } from "../js/ui/links.js";
 import { saveAsNames } from "../js/archive.js";
 
 const DIR = "S:\\Films\\Film";
@@ -87,4 +87,19 @@ test("linksModel: a taken name moves the save-as to _2, as in the hand-over", ()
   const film = { dir: DIR, title: "F" };
   const m = linksModel({ film, archive, saveAs: saveAsNames(archive, film, { taken: ["eddystone_lighthouse.jpg"] }) });
   assert.equal(m.items[0].pick.saveAs, `${DIR}\\archive\\eddystone_lighthouse_2.jpg`);
+});
+
+// ---- final review fixes ----
+
+test("M7: openWebLink passes the checked, normalised URL", async () => {
+  const h = fakeSpawn();
+  await openWebLink(h, "https://Commons.Wikimedia.org:443/w/index.php?search=a");
+  assert.deepEqual(h.calls, [["rundll32", ["url.dll,FileProtocolHandler", "https://commons.wikimedia.org/w/index.php?search=a"]]]);
+});
+
+test("M8: Links shows no film after a failed open", () => {
+  const film = { dir: DIR, title: "Film" };
+  assert.deepEqual(linksFilm({ film, store: {}, openError: null }), { dir: DIR, title: "Film" });
+  assert.equal(linksFilm({ film, store: {}, openError: { dir: "S:\\Other", message: "x" } }), null);
+  assert.equal(linksFilm({ film: null, store: null, openError: null }), null);
 });

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeHost } from "./fake-host.mjs";
-import { scriptItems, legacyItems, syncItems, addItem, slug, freeName, creditsTable, handoverText, writeBetween, writeArchiveFiles } from "../js/archive.js";
+import { scriptItems, legacyItems, syncItems, addItem, slug, freeName, creditsTable, handoverText, saveAsNames, writeBetween, writeArchiveFiles } from "../js/archive.js";
 import { searchLinks } from "../js/archivelinks.js";
 
 const NOW = new Date(2026, 10, 28, 9, 5).getTime();
@@ -207,4 +207,33 @@ test("a script item matching one of Jon's items is added as its own item", () =>
 
 test("searchLinks falls back to the item text when words are blank", () => {
   assert.equal(searchLinks([" ", ""], "Old map")[1].url, "https://www.google.com/search?tbm=isch&q=Old%20map");
+});
+
+// ---- final review fixes ----
+const ritem = (o = {}) => ({ id: "A1", item: "Eddystone lighthouse", from: "script", words: ["eddystone"], where: "", picks: [], chosen: null, handedOver: false, refused: false, ...o });
+
+test("F1b: a refused item whose chosen pick is saved gets search links, not the saved file", () => {
+  const a = { items: [ritem({ refused: true, picks: [pick({ file: `${DIR}\\archive\\eddystone_lighthouse.jpg` })], chosen: 1 })] };
+  const t = handoverText(a, { dir: DIR });
+  assert.ok(t.includes("Nothing chosen yet. Search here:"), t);
+  assert.ok(!t.includes("- Original:"), t);
+  assert.ok(!t.includes("Save as: S:\\Youtube video ideas\\Film\\archive\\eddystone_lighthouse.jpg"), t);
+});
+
+test("F1b: a refused item whose chosen pick is handed over still lists that pick", () => {
+  const a = { items: [ritem({ refused: true, handedOver: true, picks: [pick()], chosen: 1 })] };
+  const t = handoverText(a, { dir: DIR });
+  assert.ok(t.includes("- Original: https://up/x/Eddystone.JPG"), t);
+});
+
+test("M1: a recorded saveAs is used everywhere and does not move once Jon saves the file", () => {
+  const p = pick({ saveAs: "eddystone_lighthouse_3.jpg" });
+  const a = { items: [ritem({ handedOver: true, picks: [p], chosen: 1 }), ritem({ id: "A2", handedOver: true, picks: [pick({ original: "https://up/x/Other.jpg" })], chosen: 1 })] };
+  const before = saveAsNames(a, { dir: DIR });
+  assert.equal(before.get("A1"), `${DIR}\\archive\\eddystone_lighthouse_3.jpg`);
+  const after = saveAsNames(a, { dir: DIR }, { taken: ["eddystone_lighthouse_3.jpg"] });
+  assert.equal(after.get("A1"), `${DIR}\\archive\\eddystone_lighthouse_3.jpg`);
+  assert.equal(after.get("A2"), `${DIR}\\archive\\eddystone_lighthouse.jpg`);
+  assert.ok(handoverText(a, { dir: DIR }, { taken: ["eddystone_lighthouse_3.jpg"] }).includes(`- Save as: ${DIR}\\archive\\eddystone_lighthouse_3.jpg`));
+  assert.ok(creditsTable(a).includes("| eddystone_lighthouse_3.jpg |"));
 });

@@ -1,7 +1,8 @@
 // Archive pictures: items from the script, Jon's own, credits and hand-over files.
 // archive = { items: [{ id, item, from, words, where, picks, chosen, handedOver, refused, gone? }] }
 // chosen is the `n` of the chosen pick (or null). A pick is { n, file|null, pageid, title, author, licence,
-// licenceUrl, page, original, credit, width, height, bySa }.
+// licenceUrl, page, original, credit, width, height, bySa, saveAs? }. saveAs is the file name a handed-over pick is to
+// be saved as, recorded when it is handed over so it never moves (older picks have none and are named afresh).
 import { join } from "./paths.js";
 import { copyAsideOnceADay, writeSafely } from "./libraryio.js";
 import { searchLinks } from "./archivelinks.js";
@@ -86,7 +87,14 @@ export const chosenPick = (it) => (it.picks ?? []).find((p) => p.n === it.chosen
 const extOf = (url) => (/\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(String(url ?? "").split("?")[0])?.[0] ?? ".jpg").toLowerCase();
 const label = (it) => (it.gone ? `${it.item} (no longer in the script)` : it.item);
 const baseName = (p) => String(p).split(/[\\/]/).pop();
-const wantedName = (it, p) => (p.file ? baseName(p.file) : `${slug(it.item)}${extOf(p.original)}`);
+const wantedName = (it, p) => (p.file ? baseName(p.file) : p.saveAs || `${slug(it.item)}${extOf(p.original)}`);
+// The pick an item hands over: a refused item hands over search links unless its chosen pick is itself handed over
+// (no file); otherwise the chosen pick, else (handed over with nothing chosen) the first.
+const handedPick = (it) => {
+  const p = chosenPick(it);
+  if (it.refused) return p && !p.file ? p : null;
+  return p ?? it.picks?.[0] ?? null;
+};
 
 export function creditsTable(archive) {
   const head = ["File", "Item", "Where", "Title", "Author", "Licence", "Licence link", "Commons page", "Credit line", "BY-SA"];
@@ -105,7 +113,12 @@ export function creditsTable(archive) {
 export function saveAsNames(archive, film, { taken = [] } = {}) {
   const folder = join(film?.dir, "archive");
   const used = new Set(taken.map((n) => String(n).toLowerCase()));
-  for (const it of archive?.items ?? []) for (const p of it.picks ?? []) if (p.file) used.add(baseName(p.file).toLowerCase());
+  for (const it of archive?.items ?? []) for (const p of it.picks ?? []) {
+    if (p.file) used.add(baseName(p.file).toLowerCase());
+    if (p.saveAs) used.add(String(p.saveAs).toLowerCase());
+  }
+  // A pick's own file or recorded Save as is its name as it stands; only the rest are numbered.
+  const nameOf = (it, p) => (p.file ? baseName(p.file) : p.saveAs ? String(p.saveAs) : unique(wantedName(it, p)));
   const unique = (name) => {
     const dot = name.lastIndexOf(".");
     const stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : "";
@@ -117,14 +130,14 @@ export function saveAsNames(archive, film, { taken = [] } = {}) {
   const names = new Map();
   for (const it of archive?.items ?? []) {
     if (!it.handedOver && !it.refused) continue;
-    const p = chosenPick(it) ?? (it.refused ? null : it.picks?.[0] ?? null);
-    const name = p ? (p.file ? baseName(p.file) : unique(wantedName(it, p))) : unique(`${slug(it.item)}.jpg`);
+    const p = handedPick(it);
+    const name = p ? nameOf(it, p) : unique(`${slug(it.item)}.jpg`);
     names.set(it.id, join(folder, name));
   }
   for (const it of archive?.items ?? []) {
     const p = chosenPick(it);
     if (names.has(it.id) || !p) continue;
-    names.set(it.id, join(folder, p.file ? baseName(p.file) : unique(wantedName(it, p))));
+    names.set(it.id, join(folder, nameOf(it, p)));
   }
   return names;
 }
@@ -134,7 +147,7 @@ export function handoverText(archive, film, { taken = [] } = {}) {
   const names = saveAsNames(archive, film, { taken });
   for (const it of archive?.items ?? []) {
     if (!it.handedOver && !it.refused) continue;
-    const p = chosenPick(it) ?? (it.refused ? null : it.picks?.[0] ?? null);
+    const p = handedPick(it);
     out.push(`## ${label(it)}`, "");
     if (it.where) out.push(`- Where: ${it.where}`);
     if (p) {

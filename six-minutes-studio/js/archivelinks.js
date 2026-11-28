@@ -15,7 +15,7 @@ export function searchLinks(words, fallback = "") {
 }
 
 // Open a web link in Jon's browser. Only https links on the sites Studio searches. rundll32 hands the URL to the
-// default browser as one argument, as given (no shell, so & and commas survive); its exit code is ignored.
+// default browser as one argument (the parsed URL's href; no shell, so & and commas survive); its exit code is ignored.
 const HOSTS = new Set(["commons.wikimedia.org", "upload.wikimedia.org", "www.google.com", "wellcomecollection.org", "www.europeana.eu", "www.loc.gov", "www.flickr.com"]);
 export const NOT_A_LINK = "Not a link Studio opens.";
 
@@ -25,5 +25,5 @@ export async function openWebLink(host, url) {
   let u;
   try { u = new URL(s); } catch { throw new Error(NOT_A_LINK); }
   if (u.protocol !== "https:" || !HOSTS.has(u.hostname)) throw new Error(NOT_A_LINK);
-  await runProcess(host, "rundll32", ["url.dll,FileProtocolHandler", s]);
+  await runProcess(host, "rundll32", ["url.dll,FileProtocolHandler", u.href]); // the checked, normalised URL
 }

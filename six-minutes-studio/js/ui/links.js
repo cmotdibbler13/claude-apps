@@ -6,6 +6,9 @@ import { chosenPick } from "../archive.js";
 
 export const NO_FILM = "Open a film's review from Films.";
 
+// The film Links shows: none until a review is open, and none after a failed open (the old store is not this film).
+export const linksFilm = ({ film, store, openError } = {}) => (film && store && !openError ? { dir: film.dir, title: film.title ?? "" } : null);
+
 // film: { dir, title } | null. archive: state.archive. saveAs: Map item id -> path (from saveAsNames).
 export function linksModel({ film, archive, saveAs = new Map(), error = null } = {}) {
   if (!film) return { noFilm: true };

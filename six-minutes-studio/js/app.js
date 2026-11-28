@@ -295,8 +295,8 @@ async function renderNow() {
     loadTranscript();
     loadOnCamera();
   } else if (app.view === "links") {
-    const film = app.film && app.store ? { dir: app.film.dir, title: app.film.title ?? "" } : null;
-    const archive = app.store?.state?.archive ?? { items: [] };
+    const film = linksView.linksFilm(app);
+    const archive = (film && app.store?.state?.archive) || { items: [] };
     refreshLinksTaken(film, archive);
     paint("links", $("view-links"), linksView.linksModel({ film, archive, saveAs: film ? saveAsNames(archive, film, { taken: app.linksTaken?.names ?? [] }) : new Map(), error: app.linksError ?? null }), linksView, linksActions);
   }
