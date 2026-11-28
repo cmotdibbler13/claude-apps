@@ -463,3 +463,40 @@ test("stepStatus marks done steps, the current one and the rest", () => {
   r.assets[0].takes = [take(1, { status: "running" })];
   assert.equal(Object.fromEntries(stepStatus(r, view()).map((x) => [x.key, x.status])).pictures, "running");
 });
+
+// ---- review fixes ----
+test("a derived version whose drawing is not a walked picture is left for Stop 2", () => {
+  const an = (o) => ({ id: "HF-02", kind: "animated", tool: "comfyui", sourceId: "HF-01", line: "Then the light went out.", lineIndex: 1, desc: "Animated", takes: [], chosen: 0, approved: false, ...o });
+  const bl = { id: "HF-03", kind: "blender", tool: "blender", sourceId: "HF-01", line: "Then the light went out.", lineIndex: 1, desc: "3D", takes: [], chosen: 0, approved: false };
+  // The drawing sits on a line Jon says to camera (excluded from the pictures).
+  const drawing = shot({ kind: "lineart", line: "I came here to see it for myself.", takes: [take(1, { file: "d1.png" })], chosen: 1 });
+  const s = afterStop1({ assets: [drawing, an(), bl, clip()] });
+  s.presenter = { look: { outfit: "o", set: "s", at: 1 }, portraits: { id: "PORTRAIT", takes: [take(1), take(2)] } };
+  assert.deepEqual(nextMove(s, view()), { stop: "sheet" });
+  // The drawing was removed from the review: never approveSource on it.
+  const r = afterStop1({ assets: [shot({ kind: "lineart", removedAt: 50, takes: [take(1, { file: "d1.png" })], chosen: 1 }), an()] });
+  r.director.picks["HF-01"] = { n: 1, runnerUp: null, reason: "x", goodEnough: true, by: "claude", at: 10 };
+  assert.deepEqual(nextMove(r, view()), { stop: "sheet" });
+});
+
+test("a clip waits while the transcript is from an earlier join", () => {
+  const s = onCamFilm();
+  s.director.done.sheet = 600;
+  const m = nextMove(s, view({ transcriptAt: 99 }));
+  assert.match(m.wait, /Join the voiceover first/);
+  assert.deepEqual(nextMove(s, view({ transcriptAt: 100 })), { op: "clipTake", id: "TC-01", cost: 30 });
+});
+
+test("no score: no score pick, fit or mix", () => {
+  const s = film({ sfxItems: [sfx()] });
+  delete s.audio.score;
+  delete s.mix.fit; delete s.mix.mix;
+  s.director.picks = {};
+  assert.deepEqual(nextMove(s, view()), { stop: "mix" });
+  const a = afterStop1({ sfxItems: [sfx({ approved: true })] });
+  delete a.audio.score;
+  delete a.mix.fit; delete a.mix.mix;
+  a.director.done.sheet = 600;
+  const m = nextMove(a, view());
+  assert.ok(m.op !== "mix" && m.op !== "approveMix" && m.op !== "fit");
+});

@@ -5,6 +5,8 @@
 //   joinStale       the voiceover join is out of date (a narration take saved after it started; mixplan.joinStale
 //                   needs the Narration rows, which are not in state, so the executor works it out)
 //   transcript      the current join's transcript (on-camera clips need each line's length)
+//   transcriptAt    the join (mix.voiceover.at) that transcript was read from; a clip waits while it is not the current
+//                   join (presenter.clipLock)
 //   comfy           { broll, t2i, i2v }: which ComfyUI workflows are ready (b-roll, drawings, animation)
 //   canSeePictures  Claude may look at pictures (used by the pick, not here)
 //   scoreCost       ElevenLabs credits for one score take of the current prompt, or null
@@ -118,7 +120,9 @@ function pictureNext(a, c) {
   if (a.kind === "blender" || a.kind === "animated") {
     if (a.kind === "blender" && takes.length) return SETTLED; // one take per Blender version
     if (a.kind === "animated" && !c.view.comfy?.i2v && !takes.length) return SETTLED; // can't be made without the workflow
-    const src = (c.state.assets ?? []).find((x) => x.id === a.sourceId);
+    // Only a drawing that is itself a live, walked picture can be its source: one removed, or on a line Jon says to
+    // camera, leaves this version for Stop 2.
+    const src = pictures(c.state).find((x) => x.id === a.sourceId);
     if (!src) return SETTLED;
     if (!src.approved) {
       if (!pictureNext(src, c).settled) return BLOCKED;
@@ -181,6 +185,16 @@ function holderStep(c, h, label, { current, run }) {
   return run.move;
 }
 
+// The mix: null when it is done and up to date (or there is no score to mix), else the move.
+function mixStep(c) {
+  if (!c.state.audio?.score) return null;
+  const { fit, mix } = c.state.mix ?? {};
+  return holderStep(c, mix, "mix", {
+    current: () => !mixStale(c.state),
+    run: { move: { op: "mix" }, sameInputs: () => mix.fromFitAt === fit?.at },
+  });
+}
+
 // ---- the steps: each check returns null when the step is satisfied, else the move ----
 const before1 = (fn) => (c) => (c.d.done?.mix ? null : fn(c));
 
@@ -209,21 +223,17 @@ const CHECKS = {
     if (!c.d.picks?.SCORE) return { op: "pickScore" };
     return waitJon("Waiting for the score to be approved.");
   }),
+  // No score (planned without one): no fit and no mix, since the mix is made from the fitted score.
   fit: before1((c) => {
     const { voiceover: vo, fit } = c.state.mix ?? {};
     const sc = c.state.audio?.score;
+    if (!sc) return null;
     return holderStep(c, fit, "score fit", {
       current: () => !fitStale(c.state),
       run: { move: { op: "fit" }, sameInputs: () => fit.fromVoiceoverAt === vo?.at && fit.fromScoreTake === sc?.chosen },
     });
   }),
-  mix: before1((c) => {
-    const { fit, mix } = c.state.mix ?? {};
-    return holderStep(c, mix, "mix", {
-      current: () => !mixStale(c.state),
-      run: { move: { op: "mix" }, sameInputs: () => mix.fromFitAt === fit?.at },
-    });
-  }),
+  mix: before1(mixStep),
   previews: before1((c) => {
     const sc = c.state.audio?.score;
     const missing = doneTakes(sc).filter((t) => t.n !== sc.chosen && t.file && !c.d.previews?.[t.n]);
@@ -248,14 +258,8 @@ const CHECKS = {
   stop2: (c) => (c.d.done?.sheet ? null : { stop: "sheet" }),
   // Stop 2 approves the sound effects, so the Stop 1 mix is out of date: make it again and approve it (R7).
   remix: (c) => {
-    if (!c.d.done?.sheet) return null;
-    const { fit, mix } = c.state.mix ?? {};
-    const m = holderStep(c, mix, "mix", {
-      current: () => !mixStale(c.state),
-      run: { move: { op: "mix" }, sameInputs: () => mix.fromFitAt === fit?.at },
-    });
-    if (m) return m;
-    return mix.approved ? null : { op: "approveMix" };
+    if (!c.d.done?.sheet || !c.state.audio?.score) return null;
+    return mixStep(c) ?? (c.state.mix.mix.approved ? null : { op: "approveMix" });
   },
   clips: (c) => walk(c, clips(c.state).map((a) => [a, clipNext])),
   clipCheck: (c) => (c.d.clipCheckedAt ? null : { op: "clipCheck" }),
@@ -279,7 +283,7 @@ function clipNext(a, c) {
   if (a.approved || c.d.picks?.[a.id]?.by === "jon") return SETTLED;
   if (busy(a, c)) return busyResult(a, a.id);
   if ((a.takes ?? []).length) return SETTLED; // one take per clip
-  const lock = clipLock(a, c.state, c.view.transcript);
+  const lock = clipLock(a, c.state, c.view.transcript, c.view.transcriptAt);
   if (lock === TOO_LONG) return SETTLED; // left for Stop 3
   if (lock) return { waitJon: `${a.id}: ${lock}` };
   return { move: { op: "clipTake", id: a.id }, cost: c.d.estimates?.clips?.[a.id] ?? null, lane: "connector" };
