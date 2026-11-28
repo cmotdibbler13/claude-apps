@@ -2,15 +2,15 @@
 // the path to save it as. Pure model; render has no side effects: actions.open(url) opens a link.
 import { h, btn } from "./dom.js";
 import { searchLinks } from "../archivelinks.js";
+import { chosenPick } from "../archive.js";
 
 export const NO_FILM = "Open a film's review from Films.";
-const chosen = (it) => (it.picks ?? []).find((p) => p.n === it.chosen) ?? null;
 
 // film: { dir, title } | null. archive: state.archive. saveAs: Map item id -> path (from saveAsNames).
 export function linksModel({ film, archive, saveAs = new Map(), error = null } = {}) {
   if (!film) return { noFilm: true };
   const items = (archive?.items ?? []).map((it) => {
-    const p = chosen(it);
+    const p = chosenPick(it);
     return {
       item: it.gone ? `${it.item} (no longer in the script)` : it.item,
       where: it.where ?? "",

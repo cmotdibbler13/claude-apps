@@ -82,7 +82,7 @@ export async function freeName(host, dir, name, ext) {
   return p;
 }
 
-const chosenPick = (it) => (it.picks ?? []).find((p) => p.n === it.chosen) ?? null;
+export const chosenPick = (it) => (it.picks ?? []).find((p) => p.n === it.chosen) ?? null;
 const extOf = (url) => (/\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(String(url ?? "").split("?")[0])?.[0] ?? ".jpg").toLowerCase();
 const label = (it) => (it.gone ? `${it.item} (no longer in the script)` : it.item);
 const baseName = (p) => String(p).split(/[\\/]/).pop();

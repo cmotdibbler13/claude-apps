@@ -73,7 +73,7 @@ const app = {
   root: null, jobs: null, films: [], view: "films",
   film: null, store: null, session: null, playing: null, retried: new Set(), goneJobs: new Map(), movedAside: null, stateError: null, bootError: null, openError: null,
   review: { making: false, listError: null, cardErrors: new Map(), pending: new Set(), estimating: new Set(), noteFor: null, draft: "", oc: {} },
-  starter: null, saBusy: false, peers: [], link: null,
+  linksError: null, linksTaken: null, starter: null, saBusy: false, peers: [], link: null,
   previews: new Map(),
   layout: (() => { try { return localStorage.getItem(LAYOUT_KEY) || "script"; } catch { return "script"; } })(),
 };
@@ -297,13 +297,30 @@ async function renderNow() {
   } else if (app.view === "links") {
     const film = app.film && app.store ? { dir: app.film.dir, title: app.film.title ?? "" } : null;
     const archive = app.store?.state?.archive ?? { items: [] };
-    paint("links", $("view-links"), linksView.linksModel({ film, archive, saveAs: film ? saveAsNames(archive, film, { taken: [] }) : new Map(), error: app.linksError ?? null }), linksView, linksActions);
+    refreshLinksTaken(film, archive);
+    paint("links", $("view-links"), linksView.linksModel({ film, archive, saveAs: film ? saveAsNames(archive, film, { taken: app.linksTaken?.names ?? [] }) : new Map(), error: app.linksError ?? null }), linksView, linksActions);
   }
+}
+
+// File names already in the film's archive folder: the hand-over file avoids them, so Links must too.
+// Re-read when the film or its archive changes; until then the last answer is used.
+function refreshLinksTaken(film, archive) {
+  if (!film || !app.host?.fs?.list) return;
+  const key = `${film.dir}|${JSON.stringify(archive)}`;
+  if (app.linksTaken?.key === key) return;
+  const t = app.linksTaken = { key, names: app.linksTaken?.dir === film.dir ? app.linksTaken.names : [], dir: film.dir };
+  Promise.resolve(app.host.fs.list(join(film.dir, "archive"))).then((l) => l.map((f) => f.name), () => []).then((names) => {
+    if (app.linksTaken !== t) return;
+    const changed = JSON.stringify(names) !== JSON.stringify(t.names);
+    t.names = names;
+    if (changed) render();
+  });
 }
 
 const linksActions = {
   open(url) {
     app.linksError = null;
+    render();
     openWebLink(app.host, url).catch((e) => { app.linksError = msg(e); render(); });
   },
 };
@@ -495,6 +512,7 @@ async function openReview(dir) {
   app.openError = null;
   costs.reset(); // costs are asked again each time a review opens
   if (app.store !== store) {
+    app.linksError = null; app.linksTaken = null;
     resetReview();
     app.film = film;
     app.store = store;

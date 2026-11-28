@@ -14,14 +14,16 @@ export function searchLinks(words, fallback = "") {
   ];
 }
 
-// Open a web link in Jon's browser. Only https links on the sites Studio searches. `explorer` gets the URL as one
-// argument (no cmd parsing, so & and spaces survive); it exits 1 even when it worked, so the exit code is ignored.
+// Open a web link in Jon's browser. Only https links on the sites Studio searches. rundll32 hands the URL to the
+// default browser as one argument, as given (no shell, so & and commas survive); its exit code is ignored.
 const HOSTS = new Set(["commons.wikimedia.org", "upload.wikimedia.org", "www.google.com", "wellcomecollection.org", "www.europeana.eu", "www.loc.gov", "www.flickr.com"]);
 export const NOT_A_LINK = "Not a link Studio opens.";
 
 export async function openWebLink(host, url) {
+  const s = String(url);
+  if (!s.startsWith("https://") || /[\s\\\x00-\x1f]/.test(s)) throw new Error(NOT_A_LINK);
   let u;
-  try { u = new URL(String(url)); } catch { throw new Error(NOT_A_LINK); }
+  try { u = new URL(s); } catch { throw new Error(NOT_A_LINK); }
   if (u.protocol !== "https:" || !HOSTS.has(u.hostname)) throw new Error(NOT_A_LINK);
-  await runProcess(host, "explorer", [String(url)]);
+  await runProcess(host, "rundll32", ["url.dll,FileProtocolHandler", s]);
 }
