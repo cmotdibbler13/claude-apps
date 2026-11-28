@@ -90,8 +90,10 @@ const strip = (m) => { if (m && "forJon" in m) { const { forJon, ...rest } = m; 
 
 // A paid move goes ahead only with a known cost inside the ceiling.
 function paid(c, move, cost) {
-  if (cost == null) return { stop: "ceiling", need: null };
-  const over = (c.d.spent ?? 0) + cost - (c.d.ceiling ?? 0);
+  if (!Number.isFinite(cost)) return { stop: "ceiling", need: null };
+  if (!Number.isFinite(c.d.ceiling)) return { stop: "ceiling", need: cost };
+  const over = (c.d.spent ?? 0) + cost - c.d.ceiling;
+  if (!Number.isFinite(over)) return { stop: "ceiling", need: cost };
   if (over > 0) return { stop: "ceiling", need: over };
   return { ...move, cost };
 }

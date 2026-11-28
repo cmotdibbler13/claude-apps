@@ -39,6 +39,12 @@ export function proposedCeiling(estimates) {
   return { total, unknown };
 }
 
-export const addSpend = (director, cost) => ({ ...director, spent: (director.spent ?? 0) + (Number.isFinite(cost) ? cost : 0) });
+export function addSpend(director, cost) {
+  if (!Number.isFinite(cost)) throw new Error("Cannot record spend: the cost is not a number.");
+  return { ...director, spent: (director.spent ?? 0) + cost };
+}
 
-export const raise = (director, by) => ({ ...director, ceiling: (director.ceiling ?? 0) + by, raiseNeed: null });
+export const raise = (director, by) => {
+  if (!(Number.isFinite(by) && by > 0)) throw new Error("Raise by a positive number of credits.");
+  return { ...director, ceiling: (director.ceiling ?? 0) + by, raiseNeed: null };
+};

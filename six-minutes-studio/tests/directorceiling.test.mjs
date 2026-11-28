@@ -43,3 +43,14 @@ test("addSpend adds and raise adds and clears the need", () => {
   assert.deepEqual(raise(d, 40), { ceiling: 140, spent: 10, raiseNeed: null });
   assert.equal(d.spent, 10);
 });
+
+test("raise and addSpend refuse bad numbers", () => {
+  for (const by of [0, -5, NaN, Infinity, undefined]) assert.throws(() => raise({ ceiling: 1 }, by), /Raise by a positive number of credits\./);
+  for (const c of [NaN, undefined, null, Infinity]) assert.throws(() => addSpend({ spent: 1 }, c));
+});
+
+test("a clip whose line is not in the transcript is priced null", async () => {
+  const state = { assets: [{ id: "TC", kind: "presenter", lineId: "99", line: "Hi there.", takes: [] }] };
+  const r = await estimateAll(async () => 7, state, { settings, transcript });
+  assert.deepEqual(r.clips, { TC: null });
+});

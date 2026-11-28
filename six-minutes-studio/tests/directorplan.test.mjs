@@ -193,6 +193,15 @@ test("over ceiling stops", () => {
   assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: 10 });
 });
 
+for (const [name, dir] of [["null", { ceiling: null }], ["NaN", { ceiling: NaN }], ["non-finite spent", { spent: NaN }]]) {
+  test(`a ${name} ceiling never lets a paid move through`, () => {
+    const s = afterStop1({ dir });
+    s.assets[0].takes = [take(1), take(2)];
+    s.director.picks["HF-01"] = { n: 2, runnerUp: 1, reason: "x", goodEnough: false, by: "claude", at: 10 };
+    assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: 20 });
+  });
+}
+
 test("unknown cost stops", () => {
   const s = afterStop1();
   s.director.estimates.shots["HF-01"] = null;
