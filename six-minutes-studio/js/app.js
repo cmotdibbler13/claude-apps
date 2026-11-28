@@ -1285,11 +1285,12 @@ const part1Actions = {
 // ---- Archive pictures (Part 2): this film's search results, thumbnails and the row states live in app.review.arch,
 // so they go when the review closes. One search or pick per item at a time; a failure shows in its row.
 const archUi = () => (app.review.arch ??= { results: new Map(), busy: new Set(), errors: new Map(), changing: new Set(), words: new Map(),
-  adding: { item: "", words: "", where: "" }, thumbUrls: new Map(), thumbLoading: new Set() });
+  adding: { item: "", words: "", where: "" }, thumbUrls: new Map(), thumbLoading: new Set(), missing: new Set() });
 const archCtx = () => ({ host: app.host, store: app.store, film: { dir: app.film?.dir, title: app.film?.title ?? "" } });
 const archiveUiNow = () => {
   const a = archUi();
-  return { results: a.results, busy: a.busy, errors: a.errors, ui: { thumbUrls: a.thumbUrls, changing: a.changing, words: a.words, adding: a.adding } };
+  return { results: a.results, busy: a.busy, errors: a.errors, ui: { thumbUrls: a.thumbUrls, changing: a.changing, words: a.words, adding: a.adding, saving: !!a.addingNow,
+    missing: a.missing, thumbDir: app.store ? join(app.store.dir, "studio", "tmp", "archive_thumbs") : null } };
 };
 
 // The archive list is read when a film's review opens; an error shows in the section, never blocks the review.
@@ -1306,8 +1307,10 @@ function loadThumbs(files) {
   const r = app.review, a = archUi();
   for (const f of files) {
     if (a.thumbUrls.has(f) || a.thumbLoading.has(f)) continue;
-    a.thumbLoading.add(f); // kept on a failure: the grey box stays, with no retry loop
-    toBlobUrl(app.host, f).then((url) => { if (app.review === r) { a.thumbUrls.set(f, url); render(); } }, (e) => console.error(e));
+    a.thumbLoading.add(f); // kept on a failure: no retry loop
+    // A failed thumbnail is marked missing: a chosen pick then falls back to its saved original (else a grey box).
+    toBlobUrl(app.host, f).then((url) => { if (app.review === r) { a.thumbUrls.set(f, url); render(); } },
+      (e) => { console.error(e); if (app.review === r) { a.missing.add(f); render(); } });
   }
 }
 
@@ -1339,6 +1342,7 @@ const archiveActions = {
     if (!item) { a.errors.set("add", "Say what the picture is."); render(); return; }
     if (!app.store || a.addingNow) return;
     a.addingNow = true;
+    render();
     try { await addPicture(archCtx(), { item, words, where }); a.adding = { item: "", words: "", where: "" }; }
     catch (e) { console.error(e); if (app.review === r) a.errors.set("add", msg(e)); }
     finally { a.addingNow = false; if (app.review === r) render(); }

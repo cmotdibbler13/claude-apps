@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { archiveModel, archiveSection, EMPTY, REFUSED, HANDED_OVER, NO_LIST, GONE } from "../js/ui/archive.js";
+import { archiveModel, archiveSection, EMPTY, REFUSED, HANDED_OVER, NO_LIST, GONE, KEEP } from "../js/ui/archive.js";
 import { reviewModel, render } from "../js/ui/review.js";
+import { part1Model } from "../js/ui/part1.js";
 
 // A stub DOM with just enough for h(), the fold button and click handlers.
 function withDom(fn) {
@@ -92,7 +93,7 @@ test("archive: a chosen pick shows Change; Change shows the grid again; handed o
   const a = { items: [item({ picks: [pick], chosen: 1 })] };
   const m = archiveModel({ archive: a, ui: { thumbUrls: new Map([[pick.file, "blob:c"]]) } });
   const row = m.rows[0];
-  assert.deepEqual(row.chosen, { title: "Coal works", licence: "Public domain", credit: pick.credit, file: pick.file, thumb: "blob:c" });
+  assert.deepEqual(row.chosen, { title: "Coal works", licence: "Public domain", credit: pick.credit, file: pick.file, thumbFile: pick.file, thumb: "blob:c" });
   assert.equal(row.showFind, false);
   assert.equal(row.handedOver, null);
   assert.equal(archiveModel({ archive: a, ui: { changing: new Set(["A1"]) } }).rows[0].showFind, true);
@@ -178,4 +179,51 @@ test("review: the archive section sits after Part 2 and before B-roll, also with
   const none = labels({ assets: [], archive: { items: [item()] } });
   assert.equal(none.indexOf("Archive pictures") + 1, none.indexOf("B-roll"));
   assert.ok(reviewModel({ film: { title: "F" }, state }).archive.rows.length === 1);
+}));
+
+test("archive: a chosen pick previews from its thumbnail, and from the original only when the thumbnail is missing", () => {
+  const dir = "D:\\F\\studio\\tmp\\archive_thumbs";
+  const pick = { n: 1, pageid: 11, file: "D:\\F\\archive\\coal.tif.jpg", title: "Coal", licence: "Public domain", credit: "c" };
+  const a = { items: [item({ picks: [pick], chosen: 1 })] };
+  const m = archiveModel({ archive: a, ui: { thumbDir: dir } });
+  assert.equal(m.rows[0].chosen.thumbFile, `${dir}\\11.jpg`);
+  assert.deepEqual(m.files, [`${dir}\\11.jpg`]);
+  const gone = archiveModel({ archive: a, ui: { thumbDir: dir, missing: new Set([`${dir}\\11.jpg`]) } });
+  assert.deepEqual(gone.files, [pick.file]);
+  // Handed over (no saved file): the thumbnail still gives a preview.
+  const ho = archiveModel({ archive: { items: [item({ picks: [{ ...pick, file: null }], chosen: 1, handedOver: true })] }, ui: { thumbDir: dir, thumbUrls: new Map([[`${dir}\\11.jpg`, "blob:t"]]) } });
+  assert.equal(ho.rows[0].chosen.thumb, "blob:t");
+  assert.deepEqual(ho.files, []);
+});
+
+test("archive DOM: the chosen thumbnail opens the original; Keep this one shows while changing", () => withDom(() => {
+  const dir = "D:\\F\\studio\\tmp\\archive_thumbs";
+  const pick = { n: 1, pageid: 11, file: "D:\\F\\archive\\coal.jpg", title: "Coal", licence: "Public domain", credit: "c" };
+  const a = { items: [item({ picks: [pick], chosen: 1 })] };
+  const calls = [];
+  const el = archiveSection(archiveModel({ archive: a, ui: { thumbDir: dir, thumbUrls: new Map([[`${dir}\\11.jpg`, "blob:t"]]) } }), recorder(calls));
+  click(all(el, (x) => x.tag === "button" && String(x.className).includes("athumb"))[0]);
+  assert.deepEqual(calls.at(-1), ["openThumb", pick.file]);
+  assert.equal(byText(el, KEEP).length, 0);
+  const ch = archiveSection(archiveModel({ archive: a, ui: { changing: new Set(["A1"]) } }), recorder(calls));
+  assert.equal(KEEP, "Keep this one");
+  assert.equal(byText(ch, "Change").length, 0);
+  click(byText(ch, KEEP)[0]);
+  assert.deepEqual(calls.at(-1), ["change", "A1"]);
+  assert.equal(byText(ch, "Find pictures").length, 1);
+}));
+
+test("archive DOM: Add a picture is disabled while it saves", () => withDom(() => {
+  const m = archiveModel({ archive: { items: [] }, ui: { saving: true } });
+  assert.equal(m.saving, true);
+  assert.equal(byText(archiveSection(m, recorder([])), "Add a picture")[0].disabled, true);
+  assert.equal(byText(archiveSection(archiveModel({ archive: { items: [] } }), recorder([])), "Add a picture")[0].disabled ?? false, false);
+}));
+
+test("review: the Part-1-only view leaves the archive section out", () => withDom(() => {
+  const el = document.createElement("div");
+  const m = reviewModel({ film: { title: "F", dir: "D" }, state: { assets: [], archive: { items: [item()] } }, part1: part1Model({ state: { part1: { setup: { topic: "F" }, drafts: [] } } }) });
+  assert.equal(m.part1Only, true);
+  render(el, m, { part1: recorder([]), archive: recorder([]) });
+  assert.equal(all(el, (x) => x.attrs?.["aria-label"] === "Archive pictures").length, 0);
 }));

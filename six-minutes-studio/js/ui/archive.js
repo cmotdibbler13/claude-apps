@@ -3,6 +3,7 @@
 // effects: the actions do the work and re-render.
 import { h, btn } from "./dom.js";
 import { foldable } from "./fold.js";
+import { join } from "../paths.js";
 
 export const EMPTY = "Nothing on Wikimedia: try other words, or the Links tab";
 export const REFUSED = "Wikimedia refused this; it's in the Links tab";
@@ -10,6 +11,7 @@ export const HANDED_OVER = "Handed over: download it yourself";
 export const NO_LIST = "No archive list found in the script";
 export const GONE = "no longer in the script";
 export const WORKING = "Working…";
+export const KEEP = "Keep this one";
 const LICENCE_BADGE = { pd: "Public domain", by: "CC BY", bysa: "CC BY-SA: not on the newspaper" };
 const SMALL = "Small: use as a card";
 
@@ -22,12 +24,20 @@ function badges(r) {
 
 // archive: state.archive. results: this session's Map id -> Result[] (set once an item has been searched).
 // busy: Set of item ids working. errors: Map id -> message ("load" and "add" for the section itself).
-// ui: { thumbUrls: Map file -> blob URL, changing: Set id, words: Map id -> text, adding: { item, words, where } }.
+// ui: { thumbUrls: Map file -> blob URL, changing: Set id, words: Map id -> text, adding: { item, words, where },
+//   saving: an Add a picture is being saved, thumbDir: <film>\studio\tmp\archive_thumbs,
+//   missing: Set of thumbnail paths found not to exist (tmp cleared) }.
+// A chosen pick previews from its small thumbnail; only when that is missing from the saved original.
 export function archiveModel({ archive, results = new Map(), busy = new Set(), errors = new Map(), ui = {} } = {}) {
   const urls = ui.thumbUrls ?? new Map();
   const changing = ui.changing ?? new Set();
   const typed = ui.words ?? new Map();
+  const missing = ui.missing ?? new Set();
   const files = new Set();
+  const pickThumb = (pick) => {
+    const t = ui.thumbDir && pick.pageid != null ? join(ui.thumbDir, `${pick.pageid}.jpg`) : null;
+    return t && !missing.has(t) ? t : pick.file ?? null;
+  };
   const thumbOf = (file) => {
     if (!file) return null;
     if (!urls.has(file)) files.add(file);
@@ -36,7 +46,7 @@ export function archiveModel({ archive, results = new Map(), busy = new Set(), e
   const rows = (archive?.items ?? []).map((it) => {
     const found = results.get(it.id);
     const pick = (it.picks ?? []).find((p) => p.n === it.chosen) ?? null;
-    const chosen = pick ? { title: pick.title ?? "", licence: pick.licence ?? "", credit: pick.credit ?? "", file: pick.file ?? null, thumb: thumbOf(pick.file) } : null;
+    const chosen = pick ? { title: pick.title ?? "", licence: pick.licence ?? "", credit: pick.credit ?? "", file: pick.file ?? null, thumbFile: pickThumb(pick), thumb: thumbOf(pickThumb(pick)) } : null;
     const message = it.refused ? REFUSED : found && found.length === 0 ? EMPTY : null;
     return {
       id: it.id,
@@ -48,6 +58,7 @@ export function archiveModel({ archive, results = new Map(), busy = new Set(), e
       chosen,
       handedOver: pick && it.handedOver ? HANDED_OVER : null,
       showFind: !chosen || changing.has(it.id),
+      changing: !!chosen && changing.has(it.id),
       searched: !!found || !!it.refused,
       message,
       words: typed.get(it.id) ?? (it.words ?? []).join(" / "),
@@ -70,6 +81,7 @@ export function archiveModel({ archive, results = new Map(), busy = new Set(), e
     loadError: errors.get("load") ?? null,
     addError: errors.get("add") ?? null,
     adding: { item: adding.item ?? "", words: adding.words ?? "", where: adding.where ?? "" },
+    saving: !!ui.saving,
     files: [...files], // thumbnails and picked files that have no preview URL yet
   };
 }
@@ -115,13 +127,13 @@ function rowEl(row, actions) {
       row.where ? h("span", { class: "awhere", text: row.where }) : null,
       row.gone ? h("span", { class: "agone", text: row.gone }) : null),
     c ? h("div", { class: "achosen" },
-      thumbEl(c.thumb, c.file, c.title, actions),
+      thumbEl(c.thumb, c.file ?? c.thumbFile, c.title, actions),
       h("div", { class: "abody" },
         h("div", { class: "atitle", text: c.title }),
         h("div", { class: "ameta", text: c.licence }),
         h("div", { class: "acredit", text: c.credit }),
         row.handedOver ? h("div", { class: "cnote", text: row.handedOver }) : null),
-      row.showFind ? null : btn("Change", () => actions.change(row.id), { ghost: true, disabled: row.busy })) : null,
+      btn(row.changing ? KEEP : "Change", () => actions.change(row.id), { ghost: true, disabled: row.busy })) : null,
     row.showFind ? findEl(row, actions) : null,
     row.message ? h("p", { class: "amsg", text: row.message }) : null,
     row.busy ? h("div", { class: "hist", text: WORKING }) : null,
@@ -136,7 +148,7 @@ function addEl(m, actions) {
   const where = textInput("arch-add-where", f.where, "Where it is used", set("where"), "Where it's used");
   return h("div", { class: "aadd" },
     h("div", { class: "row" }, what, words, where,
-      btn("Add a picture", () => actions.add({ item: what.value.trim(), words: splitWords(words.value), where: where.value.trim() }), { ghost: true })),
+      btn("Add a picture", () => actions.add({ item: what.value.trim(), words: splitWords(words.value), where: where.value.trim() }), { ghost: true, disabled: m.saving })),
     m.addError ? h("p", { class: "err", text: m.addError }) : null);
 }
 
