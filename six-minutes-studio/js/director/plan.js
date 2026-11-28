@@ -314,6 +314,8 @@ const ctxOf = (state, view) => ({ state, view: view ?? {}, d: state?.director ??
 export function nextMove(state, view) {
   const d = state?.director;
   if (!d?.on || d.paused) return { idle: true };
+  // A ceiling stop (the director's own, or a redo Jon asked for over the ceiling) holds until raise() or carryOn().
+  if (d.stop === "ceiling") return { stop: "ceiling", need: d.raiseNeed ?? null };
   const c = ctxOf(state, view);
   for (const s of stepsFor(state)) {
     const m = CHECKS[s.key](c);

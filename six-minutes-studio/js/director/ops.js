@@ -201,7 +201,15 @@ export function makeOps(deps) {
         if (d.picks?.[id]?.by === "jon") { jon = true; return; }
         setPick(d, id, { n: p.n, runnerUp: p.runnerUp ?? null, reason: p.reason, goodEnough: !!p.goodEnough, by: "claude", at });
       });
-      if (!jon) await fns.choose(ctx, id, p.n);
+      if (jon) return;
+      try { await fns.choose(ctx, id, p.n); } catch (e) {
+        // Not chosen: the pick is taken back, so the step isn't done and Carry on picks again.
+        await ctx.store.update((s) => {
+          const x = s.director?.picks?.[id];
+          if (x && x.by === "claude" && x.at === at) delete s.director.picks[id];
+        }).catch(() => {});
+        throw e;
+      }
     },
 
     // The drawing a 3D or animated version is made from (R4).
@@ -342,27 +350,26 @@ export function makeOps(deps) {
     // estimates and checked against the ceiling like the director's own paid moves. Inside it, the cost is added
     // to the spend before the take starts ({ go: true, cost }); over it, or with no known cost, the ceiling stop
     // shows instead ({ go: false }). Free tools, or no director, go as they are.
+    // The result carries refund(): the spend comes back off this same film, whichever film is open by then.
     async chargeRedo(id) {
       const ctx = c();
       const d = ctx.store.state.director;
       const a = need(ctx, id);
-      if (!d?.on || a.tool !== "higgsfield") return { go: true, cost: 0 };
+      const free = { go: true, cost: 0, refund: async () => {} };
+      if (!d?.on || a.tool !== "higgsfield") return free;
+      if (deps.computer && d.runner && d.runner !== deps.computer) throw new Error(`Claude is running this film on ${d.runner}.`);
       const cost = a.kind === "presenter" ? d.estimates?.clips?.[id] : d.estimates?.shots?.[id];
       const known = Number.isFinite(cost);
       const over = known && Number.isFinite(d.ceiling) ? (d.spent ?? 0) + cost - d.ceiling : NaN;
       if (!(over <= 0)) {
         const more = !known ? null : Number.isFinite(over) ? over : cost;
         await dir(ctx, (x) => { x.stop = "ceiling"; x.raiseNeed = more; });
-        return { go: false, cost: null };
+        return { go: false, cost: null, refund: async () => {},
+          why: known ? `That take needs ${Math.round(more * 10) / 10} more credits than the ceiling allows. Raise it to make the take.` : "That take's cost isn't known, so it wasn't made." };
       }
       await dir(ctx, (x) => { Object.assign(x, addSpend(x, cost)); });
-      return { go: true, cost };
-    },
-    // The take didn't start after all: the spend is given back.
-    async refund(cost) {
-      if (!(Number.isFinite(cost) && cost !== 0)) return;
-      const ctx = c();
-      await dir(ctx, (x) => { Object.assign(x, addSpend(x, -cost)); });
+      // The take didn't start after all: the spend is given back, on this film's store.
+      return { go: true, cost, refund: () => dir(ctx, (x) => { Object.assign(x, addSpend(x, -cost)); }) };
     },
 
     // For the view: the ElevenLabs cost of each sound effect that needs its fallback. Asking is free; an item

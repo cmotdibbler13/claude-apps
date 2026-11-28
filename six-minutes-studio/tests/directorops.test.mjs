@@ -4,6 +4,7 @@ import { FakeHost } from "./fake-host.mjs";
 import { openFilm } from "../js/store.js";
 import { startDirector, nextMove } from "../js/director/plan.js";
 import { makeOps } from "../js/director/ops.js";
+import { makeDirector } from "../js/director/run.js";
 
 const DIR = "S:\\Youtube video ideas\\Film A";
 const ROOT = "S:\\Youtube video ideas";
@@ -343,20 +344,65 @@ test("Jon's redo of a Higgsfield picture is priced and checked against the ceili
     Object.assign(d.director, { ceiling: 50, spent: 30, stop: "sheet", estimates: { shots: { "HF-01": 15 }, clips: { "TC-01": 40 } } });
   });
   const { ops } = opsFor(t);
-  assert.deepEqual(await ops.chargeRedo("HF-02"), { go: true, cost: 0 }); // ComfyUI is free
+  const pick = ({ go, cost }) => ({ go, cost });
+  assert.deepEqual(pick(await ops.chargeRedo("HF-02")), { go: true, cost: 0 }); // ComfyUI is free
   assert.equal(t.store.state.director.spent, 30);
-  assert.deepEqual(await ops.chargeRedo("HF-01"), { go: true, cost: 15 });
+  const charged = await ops.chargeRedo("HF-01");
+  assert.deepEqual(pick(charged), { go: true, cost: 15 });
   assert.equal(t.store.state.director.spent, 45);
-  await ops.refund(15);
+  await charged.refund();
   assert.equal(t.store.state.director.spent, 30);
   // Over the ceiling: the ceiling stop shows with what more is needed, and nothing is spent.
-  assert.deepEqual(await ops.chargeRedo("TC-01"), { go: false, cost: null });
+  const over = await ops.chargeRedo("TC-01");
+  assert.deepEqual(pick(over), { go: false, cost: null });
+  assert.match(over.why, /20 more credits/);
   const d = t.store.state.director;
   assert.equal(d.stop, "ceiling");
   assert.equal(d.raiseNeed, 20);
   assert.equal(d.spent, 30);
   // No estimate: the ceiling stop with the cost unknown.
   await t.store.update((s) => { s.director.estimates.shots = {}; s.director.stop = "sheet"; });
-  assert.deepEqual(await ops.chargeRedo("HF-01"), { go: false, cost: null });
+  const unknown = await ops.chargeRedo("HF-01");
+  assert.equal(unknown.go, false);
+  assert.match(unknown.why, /isn't known/);
   assert.equal(t.store.state.director.raiseNeed, null);
+});
+
+test("an over-ceiling redo's stop survives the director's next pass, until raised", async () => {
+  const t = await setup((d) => {
+    d.assets = [shot({ takes: [done(1)], chosen: 1, approved: true })];
+    Object.assign(d.director, { ceiling: 50, spent: 45, stop: "sheet", done: { mix: 5, sheet: null, oncam: null, part2: null },
+      estimates: { shots: { "HF-01": 15 }, clips: {} }, library: { "HF-01": { match: null, reason: "none" } } });
+  });
+  const { ops } = opsFor(t, {}, { computer: ME });
+  assert.deepEqual((await ops.chargeRedo("HF-01")).go, false);
+  const d = makeDirector({ store: t.store, ops, gatherView: async () => ({ busyIds: new Set(), comfy: {}, sfxCost: {} }), computer: ME, now: () => 1, log: () => {}, sleep: async () => {} });
+  await d.kick();
+  assert.equal(t.store.state.director.stop, "ceiling");
+  assert.equal(t.store.state.director.raiseNeed, 10);
+  await d.raise(10);
+  await d.kick();
+  assert.equal(t.store.state.director.stop, "sheet");
+});
+
+test("chargeRedo refuses on a computer that isn't the director's, and writes nothing", async () => {
+  const t = await setup((d) => {
+    d.assets = [shot()];
+    Object.assign(d.director, { runner: "LAPTOP", ceiling: 50, estimates: { shots: { "HF-01": 5 }, clips: {} } });
+  });
+  const { ops } = opsFor(t, {}, { computer: ME });
+  const before = JSON.stringify(t.store.state);
+  await assert.rejects(ops.chargeRedo("HF-01"), { message: "Claude is running this film on LAPTOP." });
+  assert.equal(JSON.stringify(t.store.state), before);
+});
+
+test("a pick whose choose fails is taken back, so Carry on picks again", async () => {
+  const t = await setup((d) => {
+    d.assets = [shot({ takes: [done(1), done(2)], chosen: 2 })];
+    Object.assign(d.director, { done: { mix: 5, sheet: null, oncam: null, part2: null }, ceiling: 100, library: { "HF-01": { match: null, reason: "none" } } });
+  });
+  const { ops } = opsFor(t, { pickTake: async () => ({ n: 1, runnerUp: 2, reason: "r", goodEnough: true }), choose: async () => { throw new Error("busy"); } });
+  await assert.rejects(ops.pick({ op: "pick", id: "HF-01" }), /busy/);
+  assert.equal(t.store.state.director.picks["HF-01"], undefined);
+  assert.deepEqual(nextMove(t.store.state, { busyIds: new Set(), comfy: {} }).op, "pick");
 });

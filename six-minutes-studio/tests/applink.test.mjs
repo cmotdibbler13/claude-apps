@@ -71,6 +71,9 @@ test("the panel's redo is priced against the ceiling before the card's redo, and
   const redo = src.slice(src.indexOf("  redo: directorAction("), src.indexOf("  useLibrary: directorAction("));
   const charge = redo.indexOf("await ops.chargeRedo(id)"), card = redo.indexOf("reviewActions.redo(id, note)");
   assert.ok(charge > 0 && card > charge);
-  assert.match(redo, /if \(!charge\.go\) return;/);
-  assert.match(redo, /finally \{ if \(takes\(\) === before\) await ops\.refund\(charge\.cost\); \}/);
+  assert.match(redo, /const \{ ops, store \} = cur;/); // the film the press was made on, once
+  assert.match(redo, /if \(!charge\.go\) throw new Error\(charge\.why\);/); // said plainly, never dropped
+  assert.match(redo, /if \(app\.store !== store \|\| app\.director !== cur\) throw new Error\(FILM_CLOSED\);\s*ok = await reviewActions\.redo/);
+  assert.match(redo, /if \(takes\(\) === before\) await charge\.refund\(\)\.catch\(\(e\) => console\.error\(e\)\);/);
+  assert.match(src, /computer: app\.computer,\n  \}\);\n  const d = makeDirector\(/);
 });

@@ -1198,6 +1198,7 @@ const directors = makeDirectorSlot((store, isCurrent) => {
     filmTexts: () => { own(); return filmTexts(); },
     lastLook: async () => { try { return app.root ? await lastLook(app.host, app.root, store.dir) : null; } catch { return null; } },
     estimate: (tool, input) => estimateCredits(app.host, tool, input),
+    computer: app.computer,
   });
   const d = makeDirector({ store, ops, gatherView: () => gatherView(store, ops), computer: app.computer, now: () => app.host.now(), runnerSeen });
   return { d, ops, isCurrent };
@@ -1297,15 +1298,25 @@ const directorActions = {
   // The card's own Redo (its cost check included); the take is Jon's from then on. A Higgsfield take is priced
   // from the director's estimates and kept inside the ceiling (over it, the ceiling stop shows instead); its cost
   // goes on the spend before it starts, and comes back off when no take started.
-  redo: directorAction(async ({ ops, store }, id, note) => {
+  // Over the ceiling or with an unknown cost it says so plainly (the ceiling stop shows too). The film is the one
+  // the press was made on: if another film is open by then, no take starts there and the spend comes back.
+  redo: directorAction(async (cur, id, note) => {
     if (!String(note ?? "").trim()) throw new Error("Write a note saying what should change.");
+    const { ops, store } = cur;
     const takes = () => (store.state.assets.find((a) => a.id === id)?.takes ?? []).length;
     const before = takes();
     const charge = await ops.chargeRedo(id);
-    if (!charge.go) return;
-    let ok = false;
-    try { ok = await reviewActions.redo(id, note); }
-    finally { if (takes() === before) await ops.refund(charge.cost); }
+    if (!charge.go) throw new Error(charge.why);
+    let ok = false, error = null;
+    try {
+      if (app.store !== store || app.director !== cur) throw new Error(FILM_CLOSED);
+      ok = await reviewActions.redo(id, note);
+    } catch (e) { error = e; }
+    finally {
+      // A failed refund is logged: it never replaces the card's own message.
+      if (takes() === before) await charge.refund().catch((e) => console.error(e));
+    }
+    if (error) throw error;
     if (!ok) throw new Error(app.review.cardErrors.get(id) ?? `${id} wasn't redone.`);
   }),
   useLibrary: directorAction(({ ops }, id) => ops.useLibraryByHand(id)),

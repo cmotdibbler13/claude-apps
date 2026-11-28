@@ -516,3 +516,13 @@ test("previews made from an earlier join are made again", () => {
   s.director.previewsFor = 50; // the voiceover was joined again since (its at is 100)
   assert.deepEqual(nextMove(s, view()), { op: "previews" });
 });
+
+test("a ceiling stop holds until it is raised or carried on from", () => {
+  const s = afterStop1({ dir: { stop: "ceiling", raiseNeed: 15, done: { mix: 500, sheet: null, oncam: null, part2: null } } });
+  s.assets[0].takes = [{ n: 1, tool: "comfyui", status: "done", at: 1 }];
+  assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: 15 });
+  s.director.raiseNeed = null;
+  assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: null });
+  s.director.stop = null;
+  assert.notDeepEqual(nextMove(s, view()).stop, "ceiling");
+});
