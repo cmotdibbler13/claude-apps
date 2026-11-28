@@ -26,7 +26,7 @@ function make(store, ops, o = {}) {
   const sleeps = [];
   const d = makeDirector({
     store, ops, gatherView: async () => view(o.view), computer: o.computer ?? ME, now: () => 777,
-    log: (t) => logged.push(t), sleep: async (ms) => { sleeps.push(ms); },
+    log: (t) => logged.push(t), sleep: o.sleep ?? (async (ms) => { sleeps.push(ms); }),
   });
   return { d, logged, sleeps };
 }
@@ -75,8 +75,11 @@ test("other computer never acts", async () => {
   const calls = [];
   const { d } = make(store, { planShots: async () => { calls.push("planShots"); } });
   await d.kick();
-  await d.carryOn();
-  await d.kick();
+  const before = structuredClone(store.state);
+  for (const act of [() => d.start(), () => d.carryOn(), () => d.raise(10), () => d.approveStop("mix", {})]) {
+    await assert.rejects(act(), { message: "Claude is running this film on LAPTOP." });
+  }
+  assert.deepEqual(store.state, before);
   assert.deepEqual(calls, []);
 });
 
@@ -185,4 +188,76 @@ test("start makes a director for this computer, or only clears a pause", async (
   await store.update((s) => { delete s.audio; });
   await d.kick();
   assert.deepEqual(calls, ["planShots", "planMusic"]); // stopped: no more moves
+});
+
+test("an op that resolves doing nothing runs once, then the director pauses", async () => {
+  const store = await setup(startDirector({}, { runner: ME, now: 1 }));
+  let calls = 0;
+  const { d, logged } = make(store, { planShots: async () => { calls++; } });
+  await d.kick();
+  assert.equal(calls, 1);
+  assert.equal(store.state.director.paused, true);
+  assert.deepEqual(store.state.director.error, { move: "planShots", text: 'Claude did "planShots" but nothing changed, so it stopped rather than try again.', at: 777 });
+  assert.equal(logged.length, 1);
+  await d.carryOn(); // Jon carries on: one more try
+  await d.kick();
+  assert.equal(calls, 2);
+  assert.equal(store.state.director.paused, true);
+});
+
+test("two of the same move in a row run when the state changed", async () => {
+  const store = await setup(afterStop1(), (s) => { s.assets = [shot()]; });
+  const calls = [];
+  const take = async (m) => { calls.push(m.tool); await store.update((s) => { s.assets[0].takes.push({ n: s.assets[0].takes.length + 1, tool: m.tool, status: "failed" }); }); };
+  const { d } = make(store, { take }, { view: { comfy: { broll: true } } });
+  await d.kick();
+  // two ComfyUI takes, then two Higgsfield takes (20 each); nothing made, so it is left for Stop 2
+  assert.deepEqual(calls, ["comfyui", "comfyui", "higgsfield", "higgsfield"]);
+  assert.equal(store.state.director.paused, false);
+  assert.equal(store.state.director.spent, 40);
+  assert.equal(store.state.director.stop, "sheet");
+});
+
+test("a stream of kicks still runs a pass within the cap", async () => {
+  const store = await setup(startDirector({}, { runner: ME, now: 1 }));
+  const calls = [];
+  let d, sleeps = 0;
+  ({ d } = make(store, { planShots: async (m) => { calls.push(m.op); await store.update((s) => { s.assets = [shot()]; }); }, planMusic: async (m) => { calls.push(m.op); await store.update((s) => { s.audio = { score: { id: "SCORE", takes: [] }, sfx: [] }; }); } }, {
+    sleep: async () => { sleeps++; if (!calls.length) d.kick(); }, // someone kicks during every wait before the first move
+  }));
+  await d.kick();
+  assert.deepEqual(calls, ["planShots", "planMusic"]);
+  assert.equal(sleeps, 4 + 1 + 1); // capped at 2 s (4 waits of 500 ms) for the first pass, then one wait per pass
+});
+
+test("stop waits for the running move and nothing fires after it", async () => {
+  const store = await setup(afterStop1(), (s) => { s.assets = [shot()]; });
+  const calls = [];
+  let release;
+  const { d } = make(store, { take: async (m) => { calls.push(m.tool); await new Promise((r) => { release = r; }); await store.update((s) => { s.assets[0].takes.push({ n: 1, tool: "comfyui", status: "failed" }); }); } }, { view: { comfy: { broll: true } } });
+  d.kick();
+  while (!release) await new Promise((r) => setTimeout(r, 1));
+  const stopping = d.stop();
+  release();
+  await stopping;
+  assert.deepEqual(calls, ["comfyui"]);
+});
+
+test("approveStop refuses at the wrong stop or without a step", async () => {
+  const store = await setup(afterStop1({ stop: "sheet" }), (s) => { s.assets = [shot()]; });
+  const calls = [];
+  const { d } = make(store, { approveMixStop: async () => { calls.push("mix"); } });
+  await assert.rejects(d.approveStop("mix", {}), { message: "Claude isn't waiting at that stop." });
+  await assert.rejects(d.approveStop("sheet", {}), { message: 'Claude doesn\'t know how to do the step "approveSheet".' });
+  assert.deepEqual(calls, []);
+  assert.equal(store.state.director.done.sheet, null);
+});
+
+test("carryOn at a ceiling stop clears the need", async () => {
+  const store = await setup(afterStop1({ stop: "ceiling", raiseNeed: 30, paused: true }), (s) => { s.assets = [shot()]; });
+  const { d } = make(store, {});
+  await d.carryOn();
+  assert.equal(store.state.director.stop, null);
+  assert.equal(store.state.director.raiseNeed, null);
+  d.stop();
 });
