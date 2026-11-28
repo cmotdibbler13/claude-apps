@@ -1,0 +1,159 @@
+// Archive pictures: items from the script, Jon's own, credits and hand-over files.
+// archive = { items: [{ id, item, from, words, where, picks, chosen, handedOver, refused, gone? }] }
+// chosen is the `n` of the chosen pick (or null). A pick is { n, file|null, pageid, title, author, licence,
+// licenceUrl, page, original, credit, width, height, bySa }.
+import { join } from "./paths.js";
+import { copyAside, writeSafely } from "./libraryio.js";
+import { searchLinks } from "./archivelinks.js";
+
+const pad = (n) => String(n).padStart(2, "0");
+const norm = (s) => String(s ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+const cell = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+
+export function scriptItems(state) {
+  const p = state?.part1;
+  if (!p?.approvedAt) return [];
+  const list = p.drafts?.at(-1)?.script?.archive ?? [];
+  return list.map((a) => ({ item: a.item ?? "", licence: a.licence ?? "", credit: a.credit ?? "" }));
+}
+
+const splitRow = (line) => {
+  const s = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells = [];
+  let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && s[i + 1] === "|") { cur += "|"; i++; } else if (s[i] === "|") { cells.push(cur.trim()); cur = ""; } else cur += s[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+};
+
+export function legacyItems(mdText) {
+  const lines = String(mdText ?? "").split(/\r?\n/);
+  const at = lines.findIndex((l) => /^##\s+Archive and rights\s*$/i.test(l));
+  if (at < 0) return [];
+  const out = [];
+  let seenHead = false;
+  for (const line of lines.slice(at + 1)) {
+    if (/^##\s/.test(line)) break;
+    if (!line.trim().startsWith("|")) continue;
+    const c = splitRow(line);
+    if (!seenHead) { seenHead = norm(c[0]) === "item"; continue; }
+    if (c.every((x) => /^:?-+:?$/.test(x) || x === "")) continue;
+    out.push({ item: c[0] ?? "", licence: c[1] ?? "", credit: c[2] ?? "" });
+  }
+  return out;
+}
+
+const blank = (id, item, from, words, where) => ({ id, item, from, words, where, picks: [], chosen: null, handedOver: false, refused: false });
+const nextId = (items) => `A${items.reduce((m, i) => Math.max(m, Number(/^A(\d+)$/.exec(i.id ?? "")?.[1] ?? 0)), 0) + 1}`;
+
+export function syncItems(archive, items) {
+  const have = (archive?.items ?? []).map((i) => ({ ...i }));
+  const keys = new Set(items.map((i) => norm(i.item)));
+  for (const it of have) {
+    if (it.from !== "script") continue;
+    if (keys.has(norm(it.item))) delete it.gone; else it.gone = true;
+  }
+  const known = new Set(have.filter((i) => i.from === "script").map((i) => norm(i.item)));
+  for (const s of items) {
+    const k = norm(s.item);
+    if (known.has(k)) continue;
+    known.add(k);
+    have.push(blank(nextId(have), s.item, "script", [], ""));
+  }
+  return { ...archive, items: have };
+}
+
+export function addItem(archive, { item, words = [], where = "" }) {
+  const items = (archive?.items ?? []).map((i) => ({ ...i }));
+  const id = nextId(items);
+  items.push(blank(id, item, "jon", words, where));
+  return { archive: { ...archive, items }, id };
+}
+
+export function slug(item) {
+  const s = String(item ?? "").toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40).replace(/_+$/, "");
+  return s || "picture";
+}
+
+export async function freeName(host, dir, name, ext) {
+  let p = join(dir, `${name}${ext}`);
+  for (let n = 2; await host.fs.exists(p); n++) p = join(dir, `${name}_${n}${ext}`);
+  return p;
+}
+
+const chosenPick = (it) => (it.picks ?? []).find((p) => p.n === it.chosen) ?? null;
+const extOf = (url) => (/\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(String(url ?? "").split("?")[0])?.[0] ?? ".jpg").toLowerCase();
+const baseName = (p) => String(p).split(/[\\/]/).pop();
+const wantedName = (it, p) => (p.file ? baseName(p.file) : `${slug(it.item)}${extOf(p.original)}`);
+
+export function creditsTable(archive) {
+  const head = ["File", "Item", "Where", "Title", "Author", "Licence", "Licence link", "Commons page", "Credit line", "BY-SA"];
+  const rows = [];
+  for (const it of archive?.items ?? []) {
+    const p = chosenPick(it);
+    if (!p) continue;
+    rows.push([wantedName(it, p), it.item, it.where, p.title, p.author, p.licence, p.licenceUrl, p.page, p.credit, p.bySa ? "yes" : "no"]);
+  }
+  return [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.map(cell).join(" | ")} |`)].join("\n");
+}
+
+export function handoverText(archive, film) {
+  const out = ["# Pictures to download yourself", ""];
+  const folder = join(film?.dir, "archive");
+  for (const it of archive?.items ?? []) {
+    if (!it.handedOver && !it.refused) continue;
+    const p = chosenPick(it) ?? it.picks?.[0] ?? null;
+    out.push(`## ${it.item}`, "");
+    if (it.where) out.push(`- Where: ${it.where}`);
+    if (p) {
+      out.push(`- Commons page: ${p.page}`, `- Original: ${p.original}`, `- Licence: ${p.licence}${p.licenceUrl ? ` (${p.licenceUrl})` : ""}`, `- Author: ${p.author}`, `- Credit line: ${p.credit}`,
+        "- Resolution wanted: full size", `- Save as: ${join(folder, wantedName(it, p))}`);
+    } else {
+      out.push("- Nothing chosen yet. Search here:");
+      for (const l of searchLinks(it.words?.length ? it.words : it.item)) out.push(`  - ${l.label}: ${l.url}`);
+      out.push("- Resolution wanted: full size", `- Save as: ${join(folder, `${slug(it.item)}.jpg`)}`);
+    }
+    out.push("");
+  }
+  return out.join("\n");
+}
+
+export async function writeBetween(host, path, start, end, body, { now = host.now?.() ?? Date.now() } = {}) {
+  const block = `${start}\n${body}\n${end}\n`;
+  let old = null;
+  if (await host.fs.exists(path)) old = String(await host.fs.read(path, "utf8")).replace(/^﻿/, "");
+  let next;
+  const a = old == null ? -1 : old.indexOf(start);
+  const b = a < 0 ? -1 : old.indexOf(end, a + start.length);
+  if (a >= 0 && b >= 0) {
+    let tail = old.slice(b + end.length);
+    if (tail.startsWith("\r\n")) tail = tail.slice(2); else if (tail.startsWith("\n")) tail = tail.slice(1);
+    next = old.slice(0, a) + block + tail;
+  } else if (old == null || !old.trim()) {
+    next = block;
+  } else {
+    next = old.replace(/\s*$/, "") + "\n\n" + block;
+  }
+  if (old != null) {
+    const dir = path.slice(0, Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")));
+    const name = baseName(path);
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : "";
+    const d = new Date(now);
+    const prefix = `${stem}_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-`.toLowerCase();
+    let copied = false;
+    try { copied = (await host.fs.list(dir)).some((f) => f.name.toLowerCase().startsWith(prefix) && f.name.toLowerCase().endsWith(ext.toLowerCase())); } catch { /* none */ }
+    if (!copied) await copyAside(host, path, now);
+  }
+  await writeSafely(host, path, next);
+}
+
+export async function writeArchiveFiles(host, filmDir, archive, film, { now = host.now?.() ?? Date.now() } = {}) {
+  const dir = join(filmDir, "archive");
+  await host.fs.mkdir(dir);
+  await writeBetween(host, join(dir, "archive_credits.md"), "<!-- studio:archive -->", "<!-- /studio:archive -->", creditsTable(archive), { now });
+  await writeBetween(host, join(dir, "images_to_download.md"), "<!-- studio:handover -->", "<!-- /studio:handover -->", handoverText(archive, film), { now });
+}
