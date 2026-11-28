@@ -203,6 +203,37 @@
             }
           }
         ]
+      },
+      "1007": {
+        "pageid": 1007,
+        "ns": 6,
+        "title": "File:Eddystone_plan.tif",
+        "index": 7,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 180000,
+            "width": 3000,
+            "height": 900,
+            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_plan.tif/lossy-page1-400px-Eddystone_plan.tif.jpg",
+            "thumbwidth": 400,
+            "thumbheight": 562,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Eddystone_plan.tif",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Eddystone_plan.tif",
+            "descriptionshorturl": "https://commons.wikimedia.org/w/index.php?curid=1001",
+            "mime": "image/tiff",
+            "extmetadata": {
+              "LicenseShortName": {
+                "value": "Public domain",
+                "source": "commons-desc-page"
+              },
+              "Artist": {
+                "value": "Unknown engraver",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
       }
     }
   }

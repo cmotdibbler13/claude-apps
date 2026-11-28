@@ -13,12 +13,14 @@ test("searchUrl encodes the words and asks for files", () => {
   assert.ok(u.includes("gsrsearch=Eddystone%20lighthouse%20engraving"));
   assert.ok(u.includes("gsrnamespace=6"));
   assert.ok(u.includes("gsrlimit=8") && u.includes("iiurlwidth=400"));
+  assert.ok(u.includes("iiextmetadatafilter=LicenseShortName|Artist|Credit|Restrictions|LicenseUrl|UsageTerms|AttributionRequired"));
+  assert.ok(u.includes("iiextmetadatalanguage=en"));
 });
 
 test("licenceOf sorts free from non-free", () => {
   const kinds = { "Public domain": "pd", "PD-old-70": "pd", "CC0": "pd", "CC BY 4.0": "by", "CC BY-SA 3.0": "bysa", "CC-BY-SA-4.0": "bysa" };
   for (const [n, k] of Object.entries(kinds)) assert.deepEqual([lic(n).free, lic(n).kind], [true, k], n);
-  for (const n of ["CC BY-NC 2.0", "CC BY-ND 4.0", "CC BY-NC-SA 3.0", "GFDL", "Fair use"]) assert.deepEqual([lic(n).free, lic(n).kind], [false, null], n);
+  for (const n of ["CC BY-NC 2.0", "CC BY-ND 4.0", "CC BY-NC-SA 3.0", "CC BY-NC/ND 2.0", "CC\u2011BY\u2011NC 2.0", "CC\u2010BY\u2010ND 4.0", "GFDL", "Fair use"]) assert.deepEqual([lic(n).free, lic(n).kind], [false, null], n);
   assert.equal(licenceOf({}).free, false);
   assert.equal(licenceOf(undefined).free, false);
   assert.equal(lic("CC BY 4.0", { Restrictions: { value: "personality" } }).restrictions, "personality");
@@ -26,7 +28,7 @@ test("licenceOf sorts free from non-free", () => {
 
 test("parseSearch keeps free bitmaps in search order with badges", () => {
   const { results } = parseSearch(fixture);
-  assert.deepEqual(results.map((r) => r.pageid), [1002, 1001]);
+  assert.deepEqual(results.map((r) => r.pageid), [1002, 1001, 1007]);
   const [sa, pd] = results;
   assert.equal(sa.kind, "bysa");
   assert.equal(sa.bySa, true);
@@ -43,6 +45,25 @@ test("parseSearch keeps free bitmaps in search order with badges", () => {
   assert.equal(pd.width, 640);
   assert.equal(pd.mime, "image/jpeg");
   assert.equal(pd.size, 180000);
+});
+
+test("TIFF thumbs keep their prefix when widened", () => {
+  const t = parseSearch(fixture).results.find((r) => r.pageid === 1007);
+  assert.equal(t.mime, "image/tiff");
+  assert.equal(t.big, "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_plan.tif/lossy-page1-4000px-Eddystone_plan.tif.jpg");
+  const f = structuredClone(fixture);
+  f.query.pages["1007"].imageinfo[0].thumburl = "https://x.test/odd";
+  assert.equal(parseSearch(f).results.find((r) => r.pageid === 1007).big, null);
+});
+
+test("Check badge joins restrictions and HTML entities decode", () => {
+  const f = structuredClone(fixture);
+  const e = f.query.pages["1002"].imageinfo[0].extmetadata;
+  e.Restrictions.value = "personality|trademark";
+  e.Artist.value = "Ren&#233;e O&#x2019;Neil &amp; Co";
+  const r = parseSearch(f).results[0];
+  assert.equal(r.check, "Check: personality, trademark");
+  assert.equal(r.author, "Renée O\u2019Neil & Co");
 });
 
 test("big is null without a thumburl", () => {
@@ -71,7 +92,8 @@ test("curlGet: 200 ok, 429 and 403 and 500 refused, argument list with UA", asyn
   const [cmd, args] = host.seen;
   assert.equal(cmd, "curl");
   assert.equal(args[args.indexOf("-A") + 1], UA);
-  assert.ok(args.includes("-sS") && args.includes("-L"));
+  assert.ok(args.includes("-sS") && args.includes("-L") && args.includes("-g"));
+  assert.notEqual(host.seen[2]?.shell, true);
   assert.equal(args.at(-1), "https://x.test/?a=b&c=d");
   assert.equal(args[args.indexOf("-w") + 1], "\n%{http_code}");
   for (const s of [429, 403, 503]) { scripted(host, s); const x = await curlGet(host, "u"); assert.deepEqual([x.ok, x.refused], [false, true], String(s)); assert.ok(x.why); }
@@ -97,7 +119,7 @@ test("curlGet: curl failure and timeout are refused; out writes a file", async (
 test("commonsSearch returns results, empty, or throws refused", async () => {
   const host = new FakeHost();
   scripted(host, 200, JSON.stringify(fixture));
-  assert.equal((await commonsSearch(host, "eddystone")).results.length, 2);
+  assert.equal((await commonsSearch(host, "eddystone")).results.length, 3);
   assert.ok(host.seen[1].at(-1).includes("gsrsearch=eddystone"));
   scripted(host, 200, '{"batchcomplete":""}');
   assert.deepEqual(await commonsSearch(host, "zzz"), { results: [] });

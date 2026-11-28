@@ -8,7 +8,8 @@ const BITMAPS = ["image/jpeg", "image/png", "image/tiff", "image/gif"];
 
 export function searchUrl(words) {
   return `${API}?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=8&gsrsearch=${encodeURIComponent(words)}` +
-    "&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=400";
+    "&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=400" +
+    "&iiextmetadatafilter=LicenseShortName|Artist|Credit|Restrictions|LicenseUrl|UsageTerms|AttributionRequired&iiextmetadatalanguage=en";
 }
 
 const val = (ext, k) => {
@@ -20,15 +21,17 @@ export function licenceOf(ext) {
   const name = val(ext, "LicenseShortName");
   const restrictions = val(ext, "Restrictions");
   const s = name.toLowerCase();
-  const tokens = s.split(/[\s-]+/);
+  const tokens = s.split(/[^a-z0-9.]+/).filter(Boolean);
   let kind = null;
-  if (/^(public domain|pd)/.test(s) || /^cc0/.test(s) || /^cc[ -]?zero/.test(s)) kind = "pd";
+  if (tokens[0] === "pd" || (tokens[0] === "public" && tokens[1] === "domain") || tokens[0] === "cc0" || (tokens[0] === "cc" && tokens[1] === "zero")) kind = "pd";
   else if (tokens[0] === "cc" && tokens[1] === "by" && !tokens.includes("nc") && !tokens.includes("nd")) kind = tokens.includes("sa") ? "bysa" : "by";
   return { free: kind !== null, kind, name, restrictions };
 }
 
+const cp = (n, keep) => { try { return String.fromCodePoint(n); } catch { return keep; } };
 const stripHtml = (s) => String(s ?? "").replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-  .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+  .replace(/&quot;/g, '"')
+  .replace(/&#x([0-9a-f]+);/gi, (m, h) => cp(parseInt(h, 16), m)).replace(/&#(\d+);/g, (m, d) => cp(Number(d), m)).replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 
 const titleOf = (t) => String(t ?? "").replace(/^File:/i, "").replace(/\.[A-Za-z0-9]+$/, "").replace(/_/g, " ").trim();
 
@@ -36,6 +39,12 @@ export function creditLine(r) {
   const t = titleOf(r.title);
   if (r.kind === "pd") return `${t}, public domain, via Wikimedia Commons`;
   return `${t}, ${r.author || "unknown author"}, ${r.licence}, via Wikimedia Commons`;
+}
+
+// Same file's thumb at 4000 px. TIFF thumbs carry a prefix: .../File.tif/lossy-page1-400px-File.tif.jpg
+function bigOf(u) {
+  const re = /\/((?:lossy-|lossless-)?(?:page\d+-)?)\d+px-([^/]*)$/;
+  return re.test(u) ? u.replace(re, "/$14000px-$2") : null;
 }
 
 export function parseSearch(json) {
@@ -48,11 +57,11 @@ export function parseSearch(json) {
     if (!l.free) continue;
     const r = {
       pageid: p.pageid, title: p.title, page: ii.descriptionurl, original: ii.url, thumb: ii.thumburl ?? null,
-      big: ii.thumburl ? ii.thumburl.replace(/\/\d+px-([^/]*)$/, "/4000px-$1") : null,
+      big: ii.thumburl ? bigOf(ii.thumburl) : null,
       width: ii.width, height: ii.height, size: ii.size, mime: ii.mime,
       author: stripHtml(val(ii.extmetadata, "Artist")), licence: l.name, licenceUrl: val(ii.extmetadata, "LicenseUrl"),
       kind: l.kind, bySa: l.kind === "bysa", small: Number(ii.width) < 1000,
-      check: l.restrictions ? `Check: ${l.restrictions}` : null,
+      check: l.restrictions ? `Check: ${l.restrictions.split("|").map((x) => x.trim()).filter(Boolean).join(", ")}` : null,
     };
     r.credit = creditLine(r);
     results.push(r);
@@ -61,7 +70,7 @@ export function parseSearch(json) {
 }
 
 export async function curlGet(host, url, { timeout, out } = {}) {
-  const args = ["-sS", "-L", "-A", UA, "-w", "\n%{http_code}"];
+  const args = ["-sS", "-g", "-L", "-A", UA, "-w", "\n%{http_code}"];
   if (out) args.push("-o", out);
   args.push(url);
   let r;
