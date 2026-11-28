@@ -1,6 +1,6 @@
 # Six Minutes Studio: Claude directs the film
 
-Status: draft for Jon's approval. Date: 2026-11-28.
+Status: draft for Jon's approval (his answers to the builder check are in). Date: 2026-11-28.
 
 ## Why
 Jon wanted Studio to be one place for the whole film, with Claude doing the heavy lifting as it did in chat over 25
@@ -39,7 +39,13 @@ the film through these steps by itself, stopping only where marked.
    notes on pauses and feel; they go back to the same Claude Code session, which fixes and renders the 70 s again,
    until Jon approves. Then it builds and renders the full film and runs the film checks.
    **Stop 5: the finished film.** Studio plays it with the check results. Jon's final notes go back the same way.
-   Approving it hands over to the next part (the upload pack and Shorts), as the skill's final step does today.
+5. **The rest of Part 3 (Jon: "all parts of the original skill set should be completed").** After Jon approves the
+   film, the same Claude Code session finishes the skill's Part 3: the thumbnail (with spares), the website still,
+   the upload pack, the film's entry in `films_schedule.json` as `draft`, the Remotion source zip and
+   `part3_handover.md` with the Shorts plan. Studio shows them on a **Ready to upload** page (thumbnails side by side,
+   the title and description, open items such as permissions still awaited). Jon still runs the uploader himself.
+   Then, if Jon presses **Make the Shorts**, Studio starts a session with the `six-minutes-shorts` skill and the
+   handover's opening message, and shows the Shorts when they are done.
 
 At every stop Studio shows what Claude did and why, in plain words. While Claude works, a progress line says which
 step it is on and what is waiting.
@@ -53,7 +59,7 @@ step it is on and what is waiting.
 
 ## Non-goals
 - Writing the script or recording the voice (Part 1 and the prompter stay as they are).
-- The upload, Shorts and end screen (the next part; Stop 5's approval hands over to it).
+- Uploading to YouTube and the end screen: Jon runs the uploader; the end screen stays a by-hand step.
 - Starting the desktop or Resolve remotely: Studio and Resolve must be open on the desktop for the build.
 
 ## Anti-goals
@@ -90,6 +96,13 @@ step it is on and what is waiting.
   exports the API workflow once). If Jon's ACE-Step is a separate app (Pinokio), Studio drives that instead.
 - **ComfyUI lip sync** is set up the same way: a workflow with a Load Image (the approved portrait) and a Load Audio
   (the line), any model Jon installs. Higgsfield's on-camera clip stays the fallback.
+- **Jon's on-camera look (Jon: Claude suggests, at Stop 1).** Before Stop 1 Claude suggests the outfit and set
+  (as Studio's Suggest a look does today) and makes the portraits. Stop 1 shows them beside the mix; Jon picks one
+  (or asks for another look) and on-camera work starts only from that pick. The portraits' cost is shown on the
+  button, like the two ElevenLabs scores.
+- **Line drawings in ComfyUI first (Jon).** A ComfyUI drawing workflow (text to image), exported once and set up
+  from Probe with **Set it up**, like Animate. Two takes per drawing, Claude judges, Higgsfield only when neither
+  is good enough.
 - **The ceiling** at Stop 1: Higgsfield's own estimate for every clip and on-camera line as if all fell back (two
   takes each). Studio adds up actual spend as it goes and stops with a message before a job would pass it.
 - **Starting Claude Code:** Studio runs `claude` on the desktop with the film folder as its working folder and a
@@ -123,9 +136,10 @@ step it is on and what is waiting.
 
 ## Pieces and order (my proposal)
 This is several projects; each is planned and built on its own, in this order:
-1. **The director with Stops 1–3** using the tools Studio has today (ElevenLabs scores, ComfyUI-first b-roll with
-   Higgsfield fallback, Claude judging, the contact sheet, the ceiling, the on-camera stop with today's clips).
-2. **The build on the desktop: Claude Code, Stops 4 and 5.**
+1. **The director with Stops 1–3** using the tools Studio has today plus the ComfyUI drawing workflow (ElevenLabs
+   scores, the look and portraits, ComfyUI-first b-roll and drawings with Higgsfield fallback, Claude judging, the
+   library check, the contact sheet, the ceiling, the on-camera stop with today's clips).
+2. **The build on the desktop: Claude Code, Stops 4 and 5, the rest of Part 3 and the Shorts.**
 3. **ACE-Step scores** on the PC.
 4. **ComfyUI lip sync** for on camera.
 
