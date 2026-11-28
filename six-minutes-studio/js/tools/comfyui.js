@@ -115,8 +115,11 @@ export const MSG_T2I_NOT_READY = "Set up the drawing workflow (see Probe)";
 // The text-to-image settings as a comfy-like object: t2i workflow and nodes, the rest from the b-roll settings.
 export function t2iConfig(comfy) {
   const t = comfy?.t2i ?? {};
-  const c = { ...comfy, workflow: t.workflow, nodes: t.nodes ?? {} };
-  for (const k of ["width", "height"]) if (t[k] !== undefined && t[k] !== null) c[k] = t[k];
+  const c = { ...comfy, workflow: t.workflow, nodes: { ...(t.nodes ?? {}) } };
+  // The b-roll video size isn't a drawing size: the template keeps its own unless both are set here.
+  const sized = [t.width, t.height].every((v) => v !== undefined && v !== null);
+  if (sized) { c.width = t.width; c.height = t.height; }
+  else { delete c.nodes.width; delete c.nodes.height; }
   return c;
 }
 

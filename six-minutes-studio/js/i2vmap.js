@@ -129,7 +129,8 @@ export function mapT2i(wf, opts = {}) {
   const nodes = { prompt, output: [savers[0][0], "filename_prefix"] };
   const seed = firstNum(all, ["noise_seed", "seed"]);
   if (seed) nodes.seed = seed;
-  const box = all.find(([, n]) => num(n.inputs.width) && num(n.inputs.height));
+  const sized = all.filter(([, n]) => num(n.inputs.width) && num(n.inputs.height));
+  const box = sized.find(([, n]) => /Latent/i.test(n.class_type)) ?? sized[0];
   if (box) { nodes.width = [box[0], "width"]; nodes.height = [box[0], "height"]; }
   return { nodes };
 }

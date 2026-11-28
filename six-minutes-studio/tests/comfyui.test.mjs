@@ -369,7 +369,7 @@ test("comfy line art saves a png without ffmpeg", async () => {
   assert.match(body.prompt[3].inputs.filename_prefix, /^drawings\/sixmin_Film_A_HF-01_t1_\d+$/);
   assert.equal(body.prompt[1].inputs.text, "a lighthouse");
   assert.equal(body.prompt[2].inputs.seed, 1073741824);
-  assert.equal(body.prompt[4].inputs.width, 1920);
+  assert.equal(body.prompt[4].inputs.width, 0, "the template keeps its own size");
   assert.equal(t.host.files.has(PNG_OUT + ".part"), false);
 });
 
@@ -390,6 +390,19 @@ test("t2iReady and t2iConfig", async () => {
   host.files.set(T2I_WF, "{}");
   assert.equal((await t2iReady(host, c)).ok, true);
   assert.equal((await t2iReady(host, { ...c, t2i: { workflow: T2I_WF, nodes: {} } })).ok, false);
-  const cfg = t2iConfig({ ...c, t2i: { ...c.t2i, width: 1344 } });
-  assert.deepEqual([cfg.workflow, cfg.width, cfg.height, cfg.url], [T2I_WF, 1344, c.height, c.url]);
+  const plain = t2iConfig(c);
+  assert.deepEqual([plain.workflow, plain.url, "width" in plain.nodes, "height" in plain.nodes], [T2I_WF, c.url, false, false]);
+  const half = t2iConfig({ ...c, t2i: { ...c.t2i, width: 1344 } });
+  assert.equal("width" in half.nodes, false, "one side alone isn't enough");
+  const cfg = t2iConfig({ ...c, t2i: { ...c.t2i, width: 1344, height: 768 } });
+  assert.deepEqual([cfg.width, cfg.height, cfg.nodes.width, cfg.nodes.height], [1344, 768, ["4", "width"], ["4", "height"]]);
+});
+
+test("comfy line art uses the explicit drawing size when set", async () => {
+  const t = setup({ settings: t2iSettings({ width: 1344, height: 768 }), history: [hist({ outputs: { 3: { images: [{ filename: "drawing_00001_.png", subfolder: "drawings" }] } } })] });
+  t.host.files.set(T2I_WF, JSON.stringify(t2iWf()));
+  t.host.files.set(DEFAULT_SETTINGS.comfy.outputDir + "\\drawings\\drawing_00001_.png", "PNGBYTES");
+  await t.runner.start(ljob(), t.ctx);
+  const b = JSON.parse(t.bodies[0]).prompt[4].inputs;
+  assert.deepEqual([b.width, b.height], [1344, 768]);
 });

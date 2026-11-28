@@ -217,3 +217,11 @@ test("findExports with mapT2i offers only text-to-image exports", async () => {
   assert.deepEqual(await findExports(host, [D], mapT2i), [D + "\\flux.json"]);
   assert.deepEqual(await findExports(host, [D]), [D + "\\ltx i2v.json"]);
 });
+
+test("mapT2i: the size comes from the latent box, not another box with width and height", () => {
+  const wf = t2i();
+  const first = { "1": { class_type: "ImageScale", inputs: { width: 512, height: 512, image: ["8", 0] } } };
+  assert.deepEqual(mapT2i({ ...first, ...wf }).nodes.width, ["27", "width"]);
+  const noLatent = { ...wf }; noLatent["27"] = { class_type: "SizePicker", inputs: { width: 1024, height: 1024 } };
+  assert.deepEqual(mapT2i(noLatent).nodes.width, ["27", "width"], "falls back to the first sized box");
+});
