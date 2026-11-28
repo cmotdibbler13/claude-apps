@@ -12,9 +12,16 @@
 //   busyIds         Set of holder ids with a take being started or in the job list
 //   part2InFlight   Approve Part 2 is running
 //
+// Moves: {op:"planShots"} {op:"planMusic"} {op:"join"} {op:"scoreCost"} {op:"scoreTakes"} {op:"pickScore"} {op:"fit"}
+// {op:"mix"} {op:"approveMix"} {op:"previews"} {op:"suggestLook"} {op:"portraits"} {op:"estimate"} {op:"library", id}
+// {op:"useLibrary", id} {op:"take", id, tool, paid, cost} {op:"pick", id} {op:"approveSource", id} (id: the drawing)
+// {op:"sfxTake", id} {op:"sfxFallback", id, cost} {op:"clipTake", id, cost} {op:"clipCheck"} {op:"shotForLine", lineId}
+// {op:"part2"} {stop:"mix"|"sheet"|"oncam"} {stop:"ceiling", need} {wait: text} {done: true} {idle: true}
+//
 // Order: shot list, music plan, voiceover join, score cost, two scores, pick the score, fit, mix, quick mixes of the
 // other scores, look, two portraits, library check per picture shot, estimates, Stop 1; pictures in script order and
-// sound effects; Stop 2; one take per on-camera clip, clip check, Stop 3; shots for dropped lines (their pictures,
+// sound effects; Stop 2; the mix made again with the approved sound effects and approved (R7); one take per
+// on-camera clip, clip check, Stop 3; shots for dropped lines (their pictures,
 // then Stop 2 again for those only); Part 2. The steps up to Stop 1 are not looked at again once Jon has approved it.
 import { orderByScript, onCameraConflict, sameLine } from "../shots.js";
 import { fitStale, mixStale } from "../mixplan.js";
@@ -38,6 +45,7 @@ export const DIRECTOR_STEPS = [
   { key: "stop1", label: "Stop 1: the first mix" },
   { key: "pictures", label: "Pictures and sound effects" },
   { key: "stop2", label: "Stop 2: the contact sheet" },
+  { key: "remix", label: "Mix again with the sound effects" },
   { key: "clips", label: "On-camera clips", oncam: true },
   { key: "clipCheck", label: "Clip check", oncam: true },
   { key: "stop3", label: "Stop 3: on camera", oncam: true },
@@ -102,7 +110,8 @@ const busyResult = (h, what) => {
 
 // The next step for one picture: { move } | { busy, lane, wait } | SETTLED | BLOCKED (its drawing is not ready).
 function pictureNext(a, c) {
-  if (c.d.library?.[a.id]?.match) return SETTLED; // from the library: Jon decides at the contact sheet
+  // A library match is used, never remade (R8); anything after that is Jon's, at the contact sheet.
+  if (c.d.library?.[a.id]?.match) return (a.takes ?? []).length ? SETTLED : { move: { op: "useLibrary", id: a.id } };
   if (a.approved || c.d.picks?.[a.id]?.by === "jon") return SETTLED;
   if (busy(a, c)) return busyResult(a, a.id);
   const takes = a.takes ?? [];
@@ -237,6 +246,17 @@ const CHECKS = {
     ...(c.state.audio?.sfx ?? []).map((x) => [x, sfxNext]),
   ]),
   stop2: (c) => (c.d.done?.sheet ? null : { stop: "sheet" }),
+  // Stop 2 approves the sound effects, so the Stop 1 mix is out of date: make it again and approve it (R7).
+  remix: (c) => {
+    if (!c.d.done?.sheet) return null;
+    const { fit, mix } = c.state.mix ?? {};
+    const m = holderStep(c, mix, "mix", {
+      current: () => !mixStale(c.state),
+      run: { move: { op: "mix" }, sameInputs: () => mix.fromFitAt === fit?.at },
+    });
+    if (m) return m;
+    return mix.approved ? null : { op: "approveMix" };
+  },
   clips: (c) => walk(c, clips(c.state).map((a) => [a, clipNext])),
   clipCheck: (c) => (c.d.clipCheckedAt ? null : { op: "clipCheck" }),
   stop3: (c) => (c.d.done?.oncam ? null : { stop: "oncam" }),

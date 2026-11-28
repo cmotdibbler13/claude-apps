@@ -44,6 +44,7 @@ function film({ assets = [shot()], presenter, sfxItems = [], dir = {} } = {}) {
 const afterStop1 = (opts = {}) => {
   const s = film(opts);
   s.director = { ...s.director, done: { ...s.director.done, mix: 500 }, ceiling: 100, ...(opts.dir ?? {}) };
+  s.mix.mix.approved = true; // approved at Stop 1
   return s;
 };
 
@@ -257,10 +258,36 @@ test("lineart without a drawing workflow goes to Higgsfield", () => {
   assert.deepEqual(nextMove(s, view()), { op: "take", id: "HF-01", tool: "comfyui", paid: false, cost: 0 });
 });
 
-test("a library match is not made again", () => {
+test("a library match is used, not remade", () => {
   const s = afterStop1();
   s.director.library["HF-01"] = { match: { id: "BR-12", file: "S:\\lib\\BR-12.mp4", description: "A lighthouse" }, reason: "Same rock" };
+  assert.deepEqual(nextMove(s, view()), { op: "useLibrary", id: "HF-01" });
+  s.assets[0].takes = [take(1, { tool: "library", file: "S:\\lib\\BR-12.mp4", at: 600 })];
+  s.assets[0].chosen = 1;
+  s.director.picks["HF-01"] = { n: 1, runnerUp: null, reason: "From the library", goodEnough: true, by: "claude", at: 600 };
   assert.deepEqual(nextMove(s, view()), { stop: "sheet" });
+  // Even with no ComfyUI workflow and no pick yet, a library take is never followed by made takes.
+  delete s.director.picks["HF-01"];
+  assert.deepEqual(nextMove(s, view({ comfy: { broll: false, t2i: false, i2v: false } })), { stop: "sheet" });
+});
+
+test("after Stop 2 the mix is remade and approved", () => {
+  const s = afterStop1({ sfxItems: [sfx({ approved: true, chosen: 1, takes: [{ n: 1, source: "stableaudio", status: "done", file: "w.wav" }] })] });
+  s.assets[0].takes = [take(1), take(2)];
+  s.director.picks["HF-01"] = { n: 2, runnerUp: 1, reason: "x", goodEnough: true, by: "claude", at: 10 };
+  // The approved sound effect makes the Stop 1 mix out of date, but the director only remakes it after Stop 2.
+  assert.deepEqual(nextMove(s, view()), { stop: "sheet" });
+  s.director.done.sheet = 600;
+  assert.deepEqual(nextMove(s, view()), { op: "mix" });
+  s.mix.mix = { id: "MIX", status: "running", fromFitAt: 200, takes: [{ n: 1, status: "running" }] };
+  assert.equal(typeof nextMove(s, view()).wait, "string");
+  s.mix.mix = { id: "MIX", status: "done", at: 650, fromFitAt: 200, fromVoiceoverAt: 100, approved: false,
+    fromSfx: [{ id: "SFX-01", take: 1, file: "w.wav", startS: null, loop: false, meanDb: null }], takes: [{ n: 1, status: "done" }] };
+  assert.deepEqual(nextMove(s, view()), { op: "approveMix" });
+  s.mix.mix.approved = true;
+  const m = nextMove(s, view());
+  assert.ok(m.op !== "mix" && m.op !== "approveMix");
+  assert.equal(Object.fromEntries(stepStatus(s, view()).map((x) => [x.key, x.status])).remix, "done");
 });
 
 test("no take at all after every attempt is left for Stop 2", () => {
