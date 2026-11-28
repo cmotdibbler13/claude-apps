@@ -2,7 +2,7 @@
 // that belong to one computer only (everything else in .studio-settings.json is shared).
 import { runProcess } from "./proc.js";
 import { join, isHomeRoot } from "./paths.js";
-import { copyAside, writeSafely } from "./libraryio.js";
+import { copyAsideOnceADay, writeSafely } from "./libraryio.js";
 import { DESKTOP_TOOLS } from "./labels.js";
 
 export const PER_COMPUTER = ["role", "autocueDir", "autocueRecordings", "autocuePython", "blenderPath", "stemRemixerDir", "ffmpegPath", "autostart", "laptopJobs"];
@@ -104,7 +104,6 @@ export function roleNeeded(raw, computer, root) {
   return !(isObj(e) && typeof e.role === "string" && e.role);
 }
 
-const pad = (n) => String(n).padStart(2, "0");
 
 export async function saveComputerSettings(host, root, computer, patch, { now = host.now?.() ?? Date.now() } = {}) {
   if (!computer || computer === UNNAMED) throw new Error(MSG_UNNAMED);
@@ -139,11 +138,6 @@ export async function readSettingsFile(host, root) {
 // Writes the whole settings file: a dated copy of the old one first (once a day), then .tmp and rename.
 export async function writeSettings(host, root, raw, now = host.now?.() ?? Date.now()) {
   const path = join(root, ".studio-settings.json");
-  const d = new Date(now);
-  const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const prefix = `.studio-settings_${day}-`.toLowerCase();
-  let copied = false;
-  try { copied = (await host.fs.list(root)).some((f) => f.name.toLowerCase().startsWith(prefix) && f.name.toLowerCase().endsWith(".json")); } catch { /* none */ }
-  if (!copied) await copyAside(host, path, now);
+  await copyAsideOnceADay(host, path, now);
   await writeSafely(host, path, JSON.stringify(raw, null, 2) + "\n");
 }

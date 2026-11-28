@@ -140,3 +140,71 @@ test("writeArchiveFiles writes both files", async () => {
   assert.match(txt(h, `${DIR}\\archive\\archive_credits.md`), /<!-- studio:archive -->[\s\S]*Eddystone[\s\S]*<!-- \/studio:archive -->/);
   assert.match(txt(h, `${DIR}\\archive\\images_to_download.md`), /<!-- studio:handover -->[\s\S]*full size[\s\S]*<!-- \/studio:handover -->/);
 });
+
+test("writeBetween with an orphaned start marker keeps Jon's text across writes", async () => {
+  const h = new FakeHost();
+  await h.fs.mkdir(`${DIR}\\archive`);
+  const p = `${DIR}\\archive\\o.md`;
+  await h.fs.write(p, "top\n<!-- s -->\nold\nJON NOTES\n");
+  await writeBetween(h, p, "<!-- s -->", "<!-- /s -->", "b1", { now: NOW });
+  await writeBetween(h, p, "<!-- s -->", "<!-- /s -->", "b2", { now: NOW });
+  const t = txt(h, p);
+  assert.ok(t.includes("JON NOTES") && t.includes("old"));
+  assert.ok(t.includes("b2") && !t.includes("b1"));
+});
+
+test("a new day makes a second dated copy", async () => {
+  const h = new FakeHost();
+  await h.fs.mkdir(`${DIR}\\archive`);
+  const p = `${DIR}\\archive\\d.md`;
+  await writeBetween(h, p, "<!-- s -->", "<!-- /s -->", "a", { now: NOW });
+  await writeBetween(h, p, "<!-- s -->", "<!-- /s -->", "b", { now: NOW });
+  await writeBetween(h, p, "<!-- s -->", "<!-- /s -->", "c", { now: NOW + 86400000 });
+  const copies = (await h.fs.list(`${DIR}\\archive`)).filter((f) => /^d_2026-11-\d\d-/.test(f.name));
+  assert.equal(copies.length, 2);
+});
+
+test("hand-over names never collide with each other, picks' files or existing files", async () => {
+  const archive = { items: [
+    { id: "A1", item: "Lighthouse", handedOver: true, picks: [pick()], chosen: 1 },
+    { id: "A2", item: "Lighthouse!", handedOver: true, picks: [pick()], chosen: 1 },
+    { id: "A3", item: "Map", refused: true, words: [], picks: [] },
+    { id: "A4", item: "Saved", picks: [pick({ n: 1, file: `${DIR}\\archive\\lighthouse_2.jpg` })], chosen: 1 },
+  ] };
+  const t = handoverText(archive, { dir: DIR }, { taken: ["map.jpg"] });
+  assert.ok(t.includes(`${DIR}\\archive\\lighthouse.jpg`));
+  assert.ok(t.includes(`${DIR}\\archive\\lighthouse_3.jpg`));
+  assert.ok(t.includes(`${DIR}\\archive\\map_2.jpg`));
+  assert.ok(!t.includes(`lighthouse_2.jpg`));
+  const h = new FakeHost();
+  await h.fs.mkdir(`${DIR}\\archive`);
+  await h.fs.write(`${DIR}\\archive\\lighthouse.jpg`, "x");
+  await writeArchiveFiles(h, DIR, { items: [archive.items[0]] }, { dir: DIR }, { now: NOW });
+  assert.ok(txt(h, `${DIR}\\archive\\images_to_download.md`).includes("lighthouse_2.jpg"));
+});
+
+test("refused item with unchosen picks lists links; gone items are labelled; TIFF note", () => {
+  const archive = { items: [
+    { id: "A1", item: "Old", gone: true, refused: true, words: [" "], picks: [pick()], chosen: null },
+    { id: "A2", item: "Scan", handedOver: true, picks: [pick({ original: "https://up/x/Scan.TIF" })], chosen: 1 },
+  ] };
+  const t = handoverText(archive, { dir: DIR });
+  assert.match(t, /## Old \(no longer in the script\)/);
+  assert.ok(t.includes("search=Old&title") || t.includes("search=Old"));
+  assert.ok(!t.includes("https://up/x/Eddystone.JPG"));
+  assert.ok(t.includes("scan.tif"));
+  assert.ok(t.includes("Studio would save a TIFF as a 4,000 px JPEG; the full TIFF is fine to download."));
+  assert.equal((t.match(/4,000 px/g) ?? []).length, 1);
+  const c = creditsTable({ items: [{ id: "A", item: "Gone", gone: true, picks: [pick()], chosen: 1 }] });
+  assert.match(c, /Gone \(no longer in the script\)/);
+});
+
+test("a script item matching one of Jon's items is added as its own item", () => {
+  const a = syncItems({ items: [{ id: "A1", item: "Map", from: "jon", picks: [] }] }, [{ item: "map", licence: "", credit: "" }]);
+  assert.equal(a.items.length, 2);
+  assert.equal(a.items[1].from, "script");
+});
+
+test("searchLinks falls back to the item text when words are blank", () => {
+  assert.equal(searchLinks([" ", ""], "Old map")[1].url, "https://www.google.com/search?tbm=isch&q=Old%20map");
+});

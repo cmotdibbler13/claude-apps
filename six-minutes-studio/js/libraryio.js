@@ -43,6 +43,19 @@ export async function copyAside(host, path, now) {
   return to;
 }
 
+// copyAside, but at most once a day: skipped when a stamped copy from the same local day is already beside it.
+export async function copyAsideOnceADay(host, path, now) {
+  const sep = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+  const dir = path.slice(0, Math.max(sep, 0));
+  const { stem, ext } = split(path);
+  const d = new Date(now);
+  const prefix = `${stem.slice(sep + 1)}_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-`.toLowerCase();
+  let copied = false;
+  try { copied = (await host.fs.list(dir)).some((f) => f.name.toLowerCase().startsWith(prefix) && f.name.toLowerCase().endsWith(ext.toLowerCase())); } catch { /* none */ }
+  if (copied) return null;
+  return copyAside(host, path, now);
+}
+
 // Move the file aside under a stamped name (returns it); null when the source is missing.
 export async function moveAside(host, path, now) {
   if (!(await host.fs.exists(path))) return null;
