@@ -1,0 +1,209 @@
+{
+  "batchcomplete": "",
+  "continue": {
+    "gsroffset": 8,
+    "continue": "gsroffset||"
+  },
+  "query": {
+    "pages": {
+      "1001": {
+        "pageid": 1001,
+        "ns": 6,
+        "title": "File:Eddystone_Lighthouse_1882_engraving.jpg",
+        "index": 3,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 180000,
+            "width": 640,
+            "height": 900,
+            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_Lighthouse_1882_engraving.jpg/400px-Eddystone_Lighthouse_1882_engraving.jpg",
+            "thumbwidth": 400,
+            "thumbheight": 562,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Eddystone_Lighthouse_1882_engraving.jpg",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Eddystone_Lighthouse_1882_engraving.jpg",
+            "descriptionshorturl": "https://commons.wikimedia.org/w/index.php?curid=1001",
+            "mime": "image/jpeg",
+            "extmetadata": {
+              "LicenseShortName": {
+                "value": "Public domain",
+                "source": "commons-desc-page"
+              },
+              "Artist": {
+                "value": "Unknown engraver",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
+      },
+      "1002": {
+        "pageid": 1002,
+        "ns": 6,
+        "title": "File:Eddystone_Rocks_and_lighthouse.jpg",
+        "index": 1,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 3200000,
+            "width": 2400,
+            "height": 1600,
+            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_Rocks_and_lighthouse.jpg/400px-Eddystone_Rocks_and_lighthouse.jpg",
+            "thumbwidth": 400,
+            "thumbheight": 266,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Eddystone_Rocks_and_lighthouse.jpg",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Eddystone_Rocks_and_lighthouse.jpg",
+            "descriptionshorturl": "https://commons.wikimedia.org/w/index.php?curid=1002",
+            "mime": "image/jpeg",
+            "extmetadata": {
+              "LicenseShortName": {
+                "value": "CC BY-SA 4.0",
+                "source": "commons-desc-page"
+              },
+              "Artist": {
+                "value": "<a href=\"//commons.wikimedia.org/wiki/User:Example\" title=\"User:Example\">Example Photographer</a>",
+                "source": "commons-desc-page"
+              },
+              "LicenseUrl": {
+                "value": "https://creativecommons.org/licenses/by-sa/4.0",
+                "source": "commons-desc-page"
+              },
+              "Restrictions": {
+                "value": "personality",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
+      },
+      "1003": {
+        "pageid": 1003,
+        "ns": 6,
+        "title": "File:Eddystone_lighthouse_postcard.jpg",
+        "index": 2,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 900000,
+            "width": 1800,
+            "height": 1200,
+            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_lighthouse_postcard.jpg/400px-Eddystone_lighthouse_postcard.jpg",
+            "thumbwidth": 400,
+            "thumbheight": 266,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Eddystone_lighthouse_postcard.jpg",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Eddystone_lighthouse_postcard.jpg",
+            "descriptionshorturl": "https://commons.wikimedia.org/w/index.php?curid=1003",
+            "mime": "image/jpeg",
+            "extmetadata": {
+              "LicenseShortName": {
+                "value": "CC BY-NC 2.0",
+                "source": "commons-desc-page"
+              },
+              "Artist": {
+                "value": "Someone",
+                "source": "commons-desc-page"
+              },
+              "LicenseUrl": {
+                "value": "https://creativecommons.org/licenses/by-sa/4.0",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
+      },
+      "1004": {
+        "pageid": 1004,
+        "ns": 6,
+        "title": "File:Eddystone_lamp_room.png",
+        "index": 4,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 700000,
+            "width": 1500,
+            "height": 1000,
+            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_lamp_room.png/400px-Eddystone_lamp_room.png",
+            "thumbwidth": 400,
+            "thumbheight": 266,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Eddystone_lamp_room.png",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Eddystone_lamp_room.png",
+            "descriptionshorturl": "https://commons.wikimedia.org/w/index.php?curid=1004",
+            "mime": "image/png",
+            "extmetadata": {
+              "LicenseShortName": {
+                "value": "GFDL",
+                "source": "commons-desc-page"
+              },
+              "Artist": {
+                "value": "Someone Else",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
+      },
+      "1005": {
+        "pageid": 1005,
+        "ns": 6,
+        "title": "File:Eddystone_logo_screenshot.png",
+        "index": 5,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 300000,
+            "width": 1200,
+            "height": 800,
+            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_logo_screenshot.png/400px-Eddystone_logo_screenshot.png",
+            "thumbwidth": 400,
+            "thumbheight": 266,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Eddystone_logo_screenshot.png",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Eddystone_logo_screenshot.png",
+            "descriptionshorturl": "https://commons.wikimedia.org/w/index.php?curid=1005",
+            "mime": "image/png",
+            "extmetadata": {
+              "LicenseShortName": {
+                "value": "Fair use",
+                "source": "commons-desc-page"
+              },
+              "Artist": {
+                "value": "Company",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
+      },
+      "1006": {
+        "pageid": 1006,
+        "ns": 6,
+        "title": "File:Eddystone_Lighthouse_diagram.svg",
+        "index": 6,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 20000,
+            "width": 800,
+            "height": 800,
+            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eddystone_Lighthouse_diagram.svg/400px-Eddystone_Lighthouse_diagram.svg",
+            "thumbwidth": 400,
+            "thumbheight": 400,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Eddystone_Lighthouse_diagram.svg",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Eddystone_Lighthouse_diagram.svg",
+            "descriptionshorturl": "https://commons.wikimedia.org/w/index.php?curid=1006",
+            "mime": "image/svg+xml",
+            "extmetadata": {
+              "LicenseShortName": {
+                "value": "Public domain",
+                "source": "commons-desc-page"
+              },
+              "Artist": {
+                "value": "Draughtsman",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
