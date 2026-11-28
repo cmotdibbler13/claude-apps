@@ -1,0 +1,145 @@
+// Review, Claude directs: the panel at the top of a film's Review. Pure rendering: every button is an action.
+import { h, btn, mediaEl } from "./dom.js";
+import { orderByScript } from "../shots.js";
+import { proposedCeiling } from "../director/ceiling.js";
+import { VOICEOVER_CHANGED } from "../presenter.js";
+
+export const START = "Let Claude make the film";
+export const RUN_HERE = "Run it here instead";
+export const BADGE = { library: "From the library", higgsfield: "Higgsfield", failed: "Couldn't be made" };
+const STATUS_WORD = { done: "Done", running: "Working", waiting: "Waiting for you", todo: "To do" };
+const VIDEO = /\.(mp4|mov|webm|mkv|m4v)$/i;
+const STOP_TITLE = { mix: "Stop 1: the first mix", sheet: "Stop 2: the contact sheet", oncam: "Stop 3: on camera", ceiling: "The credit ceiling" };
+
+const cost = (n) => (Number.isFinite(n) ? String(Math.round(n * 10) / 10) : "?");
+export const startLine = (costs = {}) =>
+  `Makes two scores in ElevenLabs (${cost(costs.scores)} credits) and two portraits (${cost(costs.portraits)} credits); nothing else paid until you approve the first mix.`;
+
+const chosenTake = (a, n) => (a.takes ?? []).find((t) => t.n === (n ?? a.chosen)) ?? null;
+const doneFile = (t) => (t?.status === "done" && t.file ? t.file : null);
+const media = (file, actions, label) => (file ? mediaEl(file, VIDEO.test(file), actions.preview, label) : null);
+
+function badgeOf(asset, take, d) {
+  if (!take || take.status !== "done") return (asset.takes ?? []).some((t) => t.status === "failed") ? BADGE.failed : null;
+  if (take.tool === "library" || take.from === "library" || (d.library?.[asset.id]?.match && take.file === d.library[asset.id].match.file)) return BADGE.library;
+  return take.tool === "higgsfield" ? BADGE.higgsfield : null;
+}
+
+// A note box with a button that stays off until something is typed.
+function noteRedo(label, onGo) {
+  const input = h("input", { type: "text", class: "dnote", "aria-label": "Note for the redo", placeholder: "What should change?" });
+  const go = btn(label, () => { const t = String(input.value ?? "").trim(); if (t) onGo(t); }, { ghost: true, disabled: true });
+  input.addEventListener("input", () => { go.disabled = String(input.value ?? "").trim() === ""; });
+  return h("div", { class: "row" }, input, go);
+}
+
+function stepList(steps) {
+  return h("ol", { class: "dsteps" }, steps.map((s) => h("li", { class: `dstep ${s.status}` }, h("span", { class: "dst", text: STATUS_WORD[s.status] ?? s.status }), " ", s.label)));
+}
+
+function stop1(m, actions) {
+  const { state: st, costs } = m;
+  const d = st.director;
+  const sc = st.audio?.score;
+  const mixFile = st.mix?.mix?.files?.mp3 ?? st.mix?.mix?.files?.wav ?? null;
+  const pick = d.picks?.score ?? null;
+  const others = (sc?.takes ?? []).filter((t) => t.status === "done" && t.n !== sc.chosen);
+  const pt = st.presenter?.portraits?.takes ?? [];
+  const portraits = pt.filter((t) => t.status === "done" && t.file);
+  const hasPortraits = pt.length > 0;
+  const chosenPortrait = st.presenter?.portraits?.chosen > 0;
+  const est = proposedCeiling(d.estimates);
+  const ceilingBox = h("input", { type: "number", min: "0", class: "dceil", "aria-label": "Credit ceiling" });
+  ceilingBox.value = String(d.ceiling ?? est.total);
+  const approve = btn("Approve the mix", () => actions.approveStop("mix", { ceiling: Number(ceilingBox.value) }), { disabled: hasPortraits && !chosenPortrait });
+  return h("div", { class: "dstop" },
+    h("h3", { text: STOP_TITLE.mix }),
+    mixFile ? h("div", { class: "mplayer" }, actions.audioPlayer?.("mix", mixFile, `${mixFile}#${st.mix.mix.at ?? ""}`, "the first mix")) : null,
+    pick?.reason ? h("p", { class: "hist", text: `Claude's score pick: ${pick.reason}` }) : null,
+    others.map((t) => h("div", { class: "drow" },
+      h("span", { text: `Score take ${t.n}` }),
+      d.previews?.[t.n] ? actions.audioPlayer?.("preview", d.previews[t.n], `${d.previews[t.n]}#${t.n}`, `score take ${t.n} with the voiceover`) : null,
+      btn("Use this score", () => actions.useScore(t.n), { ghost: true }))),
+    hasPortraits ? h("div", { class: "dportraits" },
+      h("h4", { text: "Portraits" }),
+      portraits.map((t) => h("div", { class: "dcard" }, media(t.file, actions, `portrait ${t.n}`),
+        btn("Use this one", () => actions.usePortrait(t.n), { ghost: st.presenter.portraits.chosen !== t.n }))),
+      btn("Another look", () => actions.anotherLook(), { ghost: true }),
+      chosenPortrait ? null : h("p", { class: "hist", text: "Choose a portrait before you approve." })) : null,
+    h("label", { class: "dceilrow" }, `Up to ${cost(est.total)} credits for pictures and on camera; ${est.unknown} cost${est.unknown === 1 ? "" : "s"} unknown `, ceilingBox),
+    h("div", { class: "row" }, approve));
+}
+
+function clipsFor(state, only) {
+  const list = orderByScript((state.assets ?? []).filter((a) => !a.removedAt && a.kind !== "presenter"));
+  return only ? list.filter((a) => only.includes(a.id)) : list;
+}
+
+function stop2(m, actions) {
+  const d = m.state.director;
+  const rows = clipsFor(m.state, d.sheetOnly).map((a) => {
+    const pk = d.picks?.[a.id] ?? null;
+    const take = chosenTake(a, pk?.n);
+    const up = pk?.runnerUp != null ? chosenTake(a, pk.runnerUp) : null;
+    const badge = badgeOf(a, take, d);
+    const match = d.library?.[a.id]?.match ?? null;
+    return h("li", { class: "dclip" },
+      h("div", { class: "dhead" }, h("strong", { text: a.id }), " ", badge ? h("span", { class: "dbadge", text: badge }) : null),
+      h("blockquote", { class: "line", text: a.line ?? "" }),
+      take ? h("div", { class: "dcard" }, h("span", { class: "hist", text: `Chosen: take ${take.n}` }), media(doneFile(take), actions, `${a.id} take ${take.n}`)) : h("p", { class: "hist", text: "No picture yet" }),
+      up ? h("div", { class: "dcard" }, h("span", { class: "hist", text: `Runner-up: take ${up.n}` }), media(doneFile(up), actions, `${a.id} take ${up.n}`)) : null,
+      pk?.reason ? h("p", { class: "hist", text: `Claude: ${pk.reason}` }) : null,
+      h("div", { class: "row" },
+        up ? btn("Swap", () => actions.swap(a.id), { ghost: true }) : null,
+        match ? btn("Use the library clip", () => actions.useLibrary(a.id), { ghost: true }) : null),
+      noteRedo("Redo with a note", (note) => actions.redo(a.id, note)));
+  });
+  return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.sheet }), h("ol", { class: "dsheet" }, rows), h("div", { class: "row" }, btn("Approve the pictures", () => actions.approveStop("sheet"))));
+}
+
+function stop3(m, actions) {
+  const clips = (m.state.assets ?? []).filter((a) => a.kind === "presenter" && !a.removedAt);
+  const rows = clips.map((a) => {
+    const t = chosenTake(a);
+    return h("li", { class: "dclip" },
+      h("strong", { text: a.id }), h("blockquote", { class: "line", text: a.line ?? "" }),
+      media(doneFile(t), actions, `${a.id} clip`),
+      h("p", { class: a.voiceoverChanged ? "mflag" : "hist", text: a.voiceoverChanged ? VOICEOVER_CHANGED : "In sync with the voiceover" }),
+      h("div", { class: "row" }, btn("Keep", () => actions.keep(a.id), { ghost: true }), btn("Drop (voice-over instead)", () => actions.drop(a.id), { ghost: true })),
+      noteRedo("Redo with a note", (note) => actions.redo(a.id, note)));
+  });
+  return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.oncam }), h("ol", { class: "dsheet" }, rows), h("div", { class: "row" }, btn("Approve on camera", () => actions.approveStop("oncam"))));
+}
+
+function ceilingStop(m, actions) {
+  const need = m.state.director.raiseNeed;
+  return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.ceiling }),
+    h("p", { text: `The next job needs ${cost(need)} more credits.` }),
+    h("div", { class: "row" }, btn(`Raise by ${cost(need)}`, () => actions.raise(need)), btn("Pause", () => actions.pause(), { ghost: true })));
+}
+
+const STOPS = { mix: stop1, sheet: stop2, oncam: stop3, ceiling: ceilingStop };
+
+export function directorPanel(m, actions) {
+  const d = m.state?.director;
+  if (!d?.on) {
+    return h("section", { class: "panel director", "aria-label": "Claude directs" },
+      h("h2", { text: "Claude directs" }), h("p", { text: startLine(m.costs) }), btn(START, () => actions.start()));
+  }
+  const mine = !d.runner || d.runner === m.thisComputer;
+  const head = [h("h2", { text: "Claude directs" })];
+  if (d.error?.text) head.push(h("p", { class: "err", text: d.error.text }));
+  if (!mine) {
+    const away = d.paused || !m.runnerSeen;
+    return h("section", { class: "panel director readonly", "aria-label": "Claude directs" }, ...head,
+      h("p", { text: `Claude is running this film on ${d.runner}.` }),
+      d.stop ? h("p", { class: "hist", text: `Waiting for you: ${STOP_TITLE[d.stop]}.` }) : null,
+      stepList(m.steps ?? []),
+      away ? btn(RUN_HERE, () => actions.takeOver()) : null);
+  }
+  return h("section", { class: "panel director", "aria-label": "Claude directs" }, ...head,
+    h("p", { class: "hist", text: `Credits: ${cost(d.spent ?? 0)} of ${cost(d.ceiling)}` }),
+    d.paused ? btn("Carry on", () => actions.carryOn()) : btn("Pause", () => actions.pause(), { ghost: true }),
+    stepList(m.steps ?? []),
+    d.stop && STOPS[d.stop] ? STOPS[d.stop](m, actions) : null);
+}

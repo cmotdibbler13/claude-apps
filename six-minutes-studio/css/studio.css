@@ -423,3 +423,14 @@ textarea{width:100%;background:var(--s0);color:var(--ink);border:1px solid var(-
 .aadd{margin-top:12px}
 .aadd .row{align-items:center}
 .amsg{margin:0;font-size:14px;color:var(--tide)}
+.director .dsteps{list-style:none;margin:12px 0;padding:0}
+.director .dstep{font-size:13px;color:var(--mut)}
+.director .dstep.waiting{color:var(--brass)}
+.director .dstep.done{color:var(--lw)}
+.director .dst{display:inline-block;min-width:110px;font-size:11px;letter-spacing:.12em;text-transform:uppercase}
+.director .dstop{border-top:1px solid var(--rule);padding-top:12px}
+.director .dsheet{list-style:none;margin:0;padding:0}
+.director .dclip{border-bottom:1px solid var(--rule);padding:10px 0}
+.director .dcard,.director .dportraits{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:6px 0}
+.director .dbadge{font-size:11px;letter-spacing:.1em;text-transform:uppercase;border:1px solid var(--brass);color:var(--brass);padding:1px 6px}
+.director .dnote,.director .dceil{background:var(--s1);color:var(--ink);border:1px solid var(--rule);padding:6px 8px;font:inherit}
