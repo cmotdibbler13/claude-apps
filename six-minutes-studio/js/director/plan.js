@@ -1,0 +1,309 @@
+// The director's step machine: from a film's saved state, the one next thing to do. Pure: no I/O, no clock.
+//
+// view (gathered by the executor each time, never saved):
+//   hasLineScript   the film has a line script (the join needs it)
+//   joinStale       the voiceover join is out of date (a narration take saved after it started; mixplan.joinStale
+//                   needs the Narration rows, which are not in state, so the executor works it out)
+//   transcript      the current join's transcript (on-camera clips need each line's length)
+//   comfy           { broll, t2i, i2v }: which ComfyUI workflows are ready (b-roll, drawings, animation)
+//   canSeePictures  Claude may look at pictures (used by the pick, not here)
+//   scoreCost       ElevenLabs credits for one score take of the current prompt, or null
+//   sfxCost         { [sfxId]: credits | null } for an ElevenLabs take of each sound effect
+//   busyIds         Set of holder ids with a take being started or in the job list
+//   part2InFlight   Approve Part 2 is running
+//
+// Order: shot list, music plan, voiceover join, score cost, two scores, pick the score, fit, mix, quick mixes of the
+// other scores, look, two portraits, library check per picture shot, estimates, Stop 1; pictures in script order and
+// sound effects; Stop 2; one take per on-camera clip, clip check, Stop 3; shots for dropped lines (their pictures,
+// then Stop 2 again for those only); Part 2. The steps up to Stop 1 are not looked at again once Jon has approved it.
+import { orderByScript, onCameraConflict, sameLine } from "../shots.js";
+import { fitStale, mixStale } from "../mixplan.js";
+import { clipLock, TOO_LONG } from "../presenter.js";
+import { part2Readiness, leftText } from "../part2.js";
+import { NO_LINE_SCRIPT } from "../narration.js";
+
+export const DIRECTOR_STEPS = [
+  { key: "shots", label: "Shot list" },
+  { key: "music", label: "Music and sound effects plan" },
+  { key: "join", label: "Voiceover join" },
+  { key: "scores", label: "Two scores" },
+  { key: "pickScore", label: "Score picked" },
+  { key: "fit", label: "Score fitted to the film" },
+  { key: "mix", label: "First mix" },
+  { key: "previews", label: "Quick mixes of the other scores" },
+  { key: "look", label: "On-camera look", oncam: true },
+  { key: "portraits", label: "Two portraits", oncam: true },
+  { key: "library", label: "B-roll library check" },
+  { key: "estimates", label: "Credit estimates" },
+  { key: "stop1", label: "Stop 1: the first mix" },
+  { key: "pictures", label: "Pictures and sound effects" },
+  { key: "stop2", label: "Stop 2: the contact sheet" },
+  { key: "clips", label: "On-camera clips", oncam: true },
+  { key: "clipCheck", label: "Clip check", oncam: true },
+  { key: "stop3", label: "Stop 3: on camera", oncam: true },
+  { key: "dropped", label: "Shots for dropped lines" },
+  { key: "part2", label: "Part 2 handover" },
+].map((s) => Object.freeze(s));
+
+export function startDirector(state, { runner, now }) {
+  // Jon's own picks are kept: anything he chose by hand wins over the director, even across a restart.
+  const jon = Object.fromEntries(Object.entries(state?.director?.picks ?? {}).filter(([, p]) => p?.by === "jon"));
+  return {
+    on: true, paused: false, runner, startedAt: now,
+    stop: null,
+    done: { mix: null, sheet: null, oncam: null, part2: null },
+    ceiling: null, spent: 0, raiseNeed: null,
+    estimates: { shots: {}, clips: {} },
+    picks: jon,
+    library: {},
+    previews: {},
+    autoApproved: [],
+    sheetOnly: null,
+    error: null,
+    clipCheckedAt: null,
+    estimatesAt: null,
+  };
+}
+
+// ---- helpers ----
+const live = (t) => t?.status === "queued" || t?.status === "running";
+const failed = (s) => s === "failed" || s === "interrupted";
+const busy = (h, c) => !!h && ((h.takes ?? []).some(live) || !!c.view.busyIds?.has?.(h.id));
+const doneTakes = (h) => (h?.takes ?? []).filter((t) => t.status === "done");
+const chosenDone = (h) => (h?.takes ?? []).some((t) => t.n === h.chosen && t.status === "done");
+const GPU = new Set(["comfyui", "blender", "stableaudio"]);
+const laneOf = (tool) => (GPU.has(tool) ? "gpu" : "connector");
+
+// A wait that only Jon can end (something failed, or he has something to do). stepStatus shows it as "waiting".
+const waitJon = (text) => ({ wait: text, forJon: true });
+const strip = (m) => { if (m && "forJon" in m) { const { forJon, ...rest } = m; return rest; } return m; };
+
+// A paid move goes ahead only with a known cost inside the ceiling.
+function paid(c, move, cost) {
+  if (cost == null) return { stop: "ceiling", need: null };
+  const over = (c.d.spent ?? 0) + cost - (c.d.ceiling ?? 0);
+  if (over > 0) return { stop: "ceiling", need: over };
+  return { ...move, cost };
+}
+
+const PICTURE_KINDS = new Set(["broll", "lineart", "animated", "blender"]);
+const COMFY_FLAG = { broll: "broll", lineart: "t2i", animated: "i2v" };
+const liveAssets = (state) => (state.assets ?? []).filter((a) => !a.removedAt);
+const pictures = (state) => orderByScript(liveAssets(state).filter((a) => PICTURE_KINDS.has(a.kind) && !onCameraConflict(a, state)));
+const clips = (state) => orderByScript(liveAssets(state).filter((a) => a.kind === "presenter"));
+const hasClips = (state) => clips(state).length > 0;
+
+const SETTLED = { settled: true };
+const BLOCKED = { blocked: true };
+const busyResult = (h, what) => {
+  const t = [...(h.takes ?? [])].reverse().find(live);
+  return { busy: true, lane: laneOf(t?.tool ?? t?.source ?? h.tool ?? h.source), wait: `Waiting for ${what}${t ? ` take ${t.n}` : ""}` };
+};
+
+// The next step for one picture: { move } | { busy, lane, wait } | SETTLED | BLOCKED (its drawing is not ready).
+function pictureNext(a, c) {
+  if (c.d.library?.[a.id]?.match) return SETTLED; // from the library: Jon decides at the contact sheet
+  if (a.approved || c.d.picks?.[a.id]?.by === "jon") return SETTLED;
+  if (busy(a, c)) return busyResult(a, a.id);
+  const takes = a.takes ?? [];
+  if (a.kind === "blender" || a.kind === "animated") {
+    if (a.kind === "blender" && takes.length) return SETTLED; // one take per Blender version
+    if (a.kind === "animated" && !c.view.comfy?.i2v && !takes.length) return SETTLED; // can't be made without the workflow
+    const src = (c.state.assets ?? []).find((x) => x.id === a.sourceId);
+    if (!src) return SETTLED;
+    if (!src.approved) {
+      if (!pictureNext(src, c).settled) return BLOCKED;
+      return chosenDone(src) ? { move: { op: "approveSource", id: src.id } } : SETTLED;
+    }
+    if (a.kind === "blender") return { move: { op: "take", id: a.id, tool: "blender", paid: false, cost: 0 }, lane: "gpu" };
+  }
+  const comfyOk = !!c.view.comfy?.[COMFY_FLAG[a.kind]];
+  const comfyN = takes.filter((t) => t.tool === "comfyui").length; // failed ones count as used attempts
+  const hfN = takes.filter((t) => t.tool === "higgsfield").length;
+  const done = doneTakes(a);
+  const pick = c.d.picks?.[a.id];
+  const picked = !!pick && done.every((t) => (t.at ?? 0) <= pick.at); // picked among the takes there are now
+  if (comfyOk && comfyN < 2) return { move: { op: "take", id: a.id, tool: "comfyui", paid: false, cost: 0 }, lane: "gpu" };
+  if (hfN === 0 && done.length) {
+    if (!picked) return { move: { op: "pick", id: a.id } };
+    if (pick.goodEnough) return SETTLED;
+  }
+  if (a.kind === "animated") return SETTLED; // no Higgsfield fallback for animated versions
+  if (hfN < 2) return { move: { op: "take", id: a.id, tool: "higgsfield", paid: true }, cost: c.d.estimates?.shots?.[a.id] ?? null, lane: "connector" };
+  if (done.length && !picked) return { move: { op: "pick", id: a.id } };
+  return SETTLED; // done, or couldn't be made (no done take): left for the contact sheet
+}
+
+function sfxNext(x, c) {
+  if (x.approved || c.d.picks?.[x.id]?.by === "jon") return SETTLED;
+  if (busy(x, c)) return busyResult(x, x.id);
+  const takes = x.takes ?? [];
+  const sa = takes.filter((t) => t.source === "stableaudio");
+  if (takes.some((t) => t.source === "elevenlabs")) return SETTLED; // one ElevenLabs try, never re-fired
+  if (!sa.length && x.source !== "elevenlabs") return { move: { op: "sfxTake", id: x.id }, lane: "gpu" };
+  const last = sa[sa.length - 1];
+  if (last && last.status === "done" && !last.quiet) return SETTLED;
+  return { move: { op: "sfxFallback", id: x.id }, cost: c.view.sfxCost?.[x.id] ?? null, lane: "connector" };
+}
+
+// Walk items in order. A busy item blocks its lane (one ComfyUI move at a time); later items go ahead only in
+// another lane. Returns a move, a wait, or null when everything is settled.
+function walk(c, items) {
+  const blocked = new Set();
+  let wait = null, jon = null, pending = false;
+  for (const [item, next] of items) {
+    const r = next(item, c);
+    if (r.settled) continue;
+    pending = true;
+    if (r.busy) { blocked.add(r.lane); wait ??= r.wait; continue; }
+    if (r.blocked || (r.lane && blocked.has(r.lane))) continue;
+    if (r.waitJon) { jon ??= r.waitJon; continue; }
+    return "cost" in r ? paid(c, r.move, r.cost) : r.move;
+  }
+  if (wait) return { wait };
+  if (jon) return waitJon(jon);
+  return pending ? { wait: "Waiting for the pictures" } : null;
+}
+
+function holderStep(c, h, label, { current, run }) {
+  if (busy(h, c)) return { wait: `Waiting for the ${label}` };
+  if (h?.status === "done" && current()) return null;
+  if (h && failed(h.status) && run.sameInputs?.()) return waitJon(`The ${label} failed: ${h.error ?? "no reason given"}. Run it again by hand and Claude carries on.`);
+  return run.move;
+}
+
+// ---- the steps: each check returns null when the step is satisfied, else the move ----
+const before1 = (fn) => (c) => (c.d.done?.mix ? null : fn(c));
+
+const CHECKS = {
+  shots: before1((c) => (liveAssets(c.state).some((a) => a.kind !== "presenter") ? null : { op: "planShots" })),
+  music: before1((c) => (c.state.audio && (c.state.audio.score || (c.state.audio.sfx ?? []).length) ? null : { op: "planMusic" })),
+  join: before1((c) => {
+    const vo = c.state.mix?.voiceover;
+    if (busy(vo, c)) return { wait: "Waiting for the voiceover join" };
+    if (vo?.status === "done" && !c.view.joinStale) return null;
+    if (!c.view.hasLineScript) return waitJon(NO_LINE_SCRIPT);
+    if (vo && failed(vo.status)) return waitJon(`The voiceover join failed: ${vo.error ?? "no reason given"}. Join it again by hand and Claude carries on.`);
+    return { op: "join" };
+  }),
+  scores: before1((c) => {
+    const sc = c.state.audio?.score;
+    if (!sc) return null;
+    if (busy(sc, c)) return { wait: "Waiting for the two scores" };
+    if ((sc.takes ?? []).length) return null;
+    return c.view.scoreCost == null && sc.est == null ? { op: "scoreCost" } : { op: "scoreTakes" };
+  }),
+  pickScore: before1((c) => {
+    const sc = c.state.audio?.score;
+    if (!sc || sc.approved) return null;
+    if (!doneTakes(sc).length) return waitJon("Neither score could be made. Make a score by hand and Claude carries on.");
+    if (!c.d.picks?.SCORE) return { op: "pickScore" };
+    return waitJon("Waiting for the score to be approved.");
+  }),
+  fit: before1((c) => {
+    const { voiceover: vo, fit } = c.state.mix ?? {};
+    const sc = c.state.audio?.score;
+    return holderStep(c, fit, "score fit", {
+      current: () => !fitStale(c.state),
+      run: { move: { op: "fit" }, sameInputs: () => fit.fromVoiceoverAt === vo?.at && fit.fromScoreTake === sc?.chosen },
+    });
+  }),
+  mix: before1((c) => {
+    const { fit, mix } = c.state.mix ?? {};
+    return holderStep(c, mix, "mix", {
+      current: () => !mixStale(c.state),
+      run: { move: { op: "mix" }, sameInputs: () => mix.fromFitAt === fit?.at },
+    });
+  }),
+  previews: before1((c) => {
+    const sc = c.state.audio?.score;
+    const missing = doneTakes(sc).filter((t) => t.n !== sc.chosen && t.file && !c.d.previews?.[t.n]);
+    return missing.length ? { op: "previews" } : null;
+  }),
+  look: before1((c) => (c.state.presenter?.look ? null : { op: "suggestLook" })),
+  portraits: before1((c) => {
+    const p = c.state.presenter?.portraits;
+    if (busy(p, c)) return { wait: "Waiting for the portraits" };
+    return (p?.takes ?? []).length >= 2 ? null : { op: "portraits" };
+  }),
+  library: before1((c) => {
+    const a = pictures(c.state).find((x) => (x.kind === "broll" || x.kind === "lineart") && !(x.takes ?? []).length && !c.d.library?.[x.id]);
+    return a ? { op: "library", id: a.id } : null;
+  }),
+  estimates: before1((c) => (c.d.estimatesAt ? null : { op: "estimate" })),
+  stop1: (c) => (c.d.done?.mix ? null : { stop: "mix" }),
+  pictures: (c) => walk(c, [
+    ...pictures(c.state).map((a) => [a, pictureNext]),
+    ...(c.state.audio?.sfx ?? []).map((x) => [x, sfxNext]),
+  ]),
+  stop2: (c) => (c.d.done?.sheet ? null : { stop: "sheet" }),
+  clips: (c) => walk(c, clips(c.state).map((a) => [a, clipNext])),
+  clipCheck: (c) => (c.d.clipCheckedAt ? null : { op: "clipCheck" }),
+  stop3: (c) => (c.d.done?.oncam ? null : { stop: "oncam" }),
+  dropped: (c) => {
+    const lines = droppedLines(c.state, c.d);
+    const bare = lines.find((r) => !liveAssets(c.state).some((a) => a.kind !== "presenter" && sameLine(a.line, r.line)));
+    if (bare) return { op: "shotForLine", lineId: bare.lineId };
+    return lines.length ? { stop: "sheet" } : null; // the mini contact sheet (director.sheetOnly)
+  },
+  part2: (c) => {
+    if (c.d.done?.part2) return null;
+    if (c.view.part2InFlight) return { wait: "Waiting for the Part 2 handover" };
+    const r = part2Readiness(c.state);
+    if (!r.ready) return waitJon(`${leftText(r.left)}.`);
+    return { op: "part2" };
+  },
+};
+
+function clipNext(a, c) {
+  if (a.approved || c.d.picks?.[a.id]?.by === "jon") return SETTLED;
+  if (busy(a, c)) return busyResult(a, a.id);
+  if ((a.takes ?? []).length) return SETTLED; // one take per clip
+  const lock = clipLock(a, c.state, c.view.transcript);
+  if (lock === TOO_LONG) return SETTLED; // left for Stop 3
+  if (lock) return { waitJon: `${a.id}: ${lock}` };
+  return { move: { op: "clipTake", id: a.id }, cost: c.d.estimates?.clips?.[a.id] ?? null, lane: "connector" };
+}
+
+// On-camera lines Jon dropped since the contact sheet was last approved: their clip went to state.removed and the
+// line is not on camera again.
+function droppedLines(state, d) {
+  const since = d.done?.sheet;
+  if (since == null) return [];
+  const onCam = new Set(liveAssets(state).filter((a) => a.kind === "presenter").map((a) => a.lineId));
+  const seen = new Set();
+  return (state.removed ?? []).filter((r) => {
+    if (r.kind !== "presenter" || !(r.removedAt > since) || onCam.has(r.lineId) || seen.has(r.lineId)) return false;
+    seen.add(r.lineId);
+    return true;
+  });
+}
+
+const stepsFor = (state) => DIRECTOR_STEPS.filter((s) => !s.oncam || hasClips(state));
+const ctxOf = (state, view) => ({ state, view: view ?? {}, d: state?.director ?? startDirector(state, { runner: null, now: null }) });
+
+export function nextMove(state, view) {
+  const d = state?.director;
+  if (!d?.on || d.paused) return { idle: true };
+  const c = ctxOf(state, view);
+  for (const s of stepsFor(state)) {
+    const m = CHECKS[s.key](c);
+    if (m) return strip(m);
+  }
+  return { done: true };
+}
+
+// Every step with its status, for the panel. The first step not yet satisfied is "running" (working or waiting for
+// a job) or "waiting" (for Jon); the later ones are "todo" unless already satisfied.
+export function stepStatus(state, view) {
+  const c = ctxOf(state ?? {}, view);
+  let current = false;
+  return stepsFor(c.state).map(({ key, label }) => {
+    const m = CHECKS[key](c);
+    let status;
+    if (!m) status = "done";
+    else if (current) status = "todo";
+    else { current = true; status = m.stop || m.forJon ? "waiting" : "running"; }
+    return { key, label, status };
+  });
+}
