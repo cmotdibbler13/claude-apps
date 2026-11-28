@@ -381,6 +381,27 @@ export async function choose(ctx, assetId, n) {
   if (clip) checkClipAudio(ctx).catch((e) => Promise.resolve(store.log(`Clip audio check failed: ${String(e?.message ?? e)}`)).catch(() => {}));
 }
 
+// Use a clip from the B-roll library as a take. The take points at the library file; nothing is copied or changed.
+export async function useLibraryClip(ctx, assetId, match) {
+  const { store, host } = ctx;
+  const a = find(store.state, assetId);
+  if (!a) throw new Error(`Unknown shot ${assetId}`);
+  if (!match?.id || !filled(match.file)) throw new Error("No library clip to use.");
+  if (busy(a) || starting(store, assetId)) throw new Error(`${assetId} already has a take in progress.`);
+  let take;
+  await save(store, (d) => {
+    const x = find(d, assetId);
+    if (busy(x) || starting(store, assetId)) throw new Error(`${assetId} already has a take in progress.`);
+    const n = x.takes.length + 1;
+    take = { n, tool: "library", file: match.file, libraryId: match.id, status: "done", at: host.now() };
+    x.takes.push(take);
+    x.chosen = n;
+    x.approved = false;
+  });
+  await store.log(`${assetId} take ${take.n}: library clip ${match.id}`);
+  return structuredClone(take);
+}
+
 const TOOL_LABEL = { higgsfield: "Higgsfield", comfyui: "ComfyUI" };
 const busy = (a) => (a.takes ?? []).some((t) => t.status === "queued" || t.status === "running");
 const starting = (store, id) => [...(store.pending ?? [])].some((k) => k.startsWith(`${id}#`));

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { FakeHost } from "./fake-host.mjs";
 import { openFilm } from "../js/store.js";
 import { makeJobs } from "../js/jobs.js";
-import { startTake, watchJobs, approve, unapprove, choose, canStart, setTool, setPreferComfy, addBlender3d, has3d, hasDerived, addAnimated, removeVersion, jobGone, removedText, jobRemoved } from "../js/redo.js";
+import { startTake, watchJobs, approve, unapprove, choose, canStart, setTool, setPreferComfy, addBlender3d, has3d, hasDerived, addAnimated, removeVersion, jobGone, removedText, jobRemoved, useLibraryClip } from "../js/redo.js";
 
 const DIR = "S:\\Youtube video ideas\\Film A";
 const hf = (o = {}) => ({ id: "HF-01", kind: "lineart", line: "L", lineIndex: 0, desc: "A lighthouse", tool: "higgsfield", draftPrompt: "draft prompt", takes: [], chosen: 0, approved: false, ...o });
@@ -621,4 +621,14 @@ test("a job from another computer is never recorded on this computer's takes", a
   assert.equal(t.jobId, ownId);
   assert.equal(t.status, "done");
   assert.equal(t.file, "S:\\own.png");
+});
+
+test("library clip take refuses while a take is starting and clears Jon's approval", async () => {
+  const { ctx, store } = await setup([hf({ takes: [{ n: 1, status: "done", file: "a.png" }], chosen: 1, approved: true })], idle);
+  store.pending.add("HF-01#2");
+  await assert.rejects(useLibraryClip(ctx, "HF-01", { id: "BR-1", file: "S:\\lib\\a.mp4" }), /already has a take in progress/);
+  store.pending.delete("HF-01#2");
+  const t = await useLibraryClip(ctx, "HF-01", { id: "BR-1", file: "S:\\lib\\a.mp4" });
+  assert.equal(t.tool, "library");
+  assert.equal(store.state.assets[0].approved, false);
 });
