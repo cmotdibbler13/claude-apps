@@ -30,7 +30,7 @@ import { ensureProxy, toBlobUrl, openFull, revokeAll } from "./media.js";
 import { makeHiggsfieldRunner } from "./tools/higgsfield.js";
 import { makeBlenderRunner } from "./tools/blender.js";
 import { makeComfyRunner, i2vReady } from "./tools/comfyui.js";
-import { setupAnimate, findExports, exportFolders } from "./i2vmap.js";
+import { setupAnimate, findExports as findI2vExports, exportFolders } from "./i2vmap.js";
 import { makeStableAudioStarter, makeStableAudioRunner } from "./tools/stableaudio.js";
 import { makeComfyStarter } from "./tools/comfystart.js";
 import { autostart, toolsLine } from "./autostart.js";
@@ -330,7 +330,7 @@ const probeSetup = {
   laptopJobs: () => app.settings?.laptopJobs,
   toggleLaptopJobs: () => toggleLaptopJobs(),
   animatePath: () => app.settings?.comfy?.i2v?.workflow ?? "",
-  animateCandidates: async () => (app.root ? findExports(app.host, await exportFolders(app.rawHost, app.root)) : []),
+  animateCandidates: async () => (app.root ? findI2vExports(app.host, await exportFolders(app.rawHost, app.root)) : []),
   // Animate workflow: map the exported workflow's boxes into comfy.i2v (shared), then re-read settings.
   async setupAnimate(path) {
     needRoot();
