@@ -1,6 +1,6 @@
 // Path re-basing: a project saved on another computer (S:\... on the desktop) is read from this
-// computer's project folder (N:\... on the laptop). Whole-string paths only; paths embedded in
-// filter strings or key=value arguments are left alone.
+// computer's project folder (N:\... on the laptop). Whole-string paths, and process arguments that point
+// at a file with @ (curl); paths embedded in filter strings or other key=value arguments are left alone.
 const slashes = (p) => String(p).replace(/\//g, "\\");
 
 export function rebasePath(p, spellings, root) {
@@ -43,7 +43,13 @@ export function withRebase(host, spellings, root) {
   if (typeof host.open === "function") out.open = wrap(host.open, host, ([p, ...r]) => [rb(p), ...r]);
   if (typeof host.exec === "function") out.exec = wrap(host.exec, host, ([c, ...r]) => [rb(c), ...r]);
   if (typeof host.spawn === "function") {
-    out.spawn = wrap(host.spawn, host, ([c, args, ...r]) => [rb(c), Array.isArray(args) ? args.map(rb) : args, ...r]);
+    // A process argument is a whole path, or a file reference after "@" (curl's -F name=@path, --data-binary @path).
+    const rbArg = (a) => {
+      if (typeof a !== "string") return a;
+      const m = /^([A-Za-z0-9_.-]*=)?@(.+)$/.exec(a);
+      return m ? `${m[1] ?? ""}@${rb(m[2])}` : rb(a);
+    };
+    out.spawn = wrap(host.spawn, host, ([c, args, ...r]) => [rb(c), Array.isArray(args) ? args.map(rbArg) : args, ...r]);
   }
   if (host.shell && typeof host.shell.open === "function") {
     out.shell = { ...host.shell, open: wrap(host.shell.open, host.shell, ([p, ...r]) => [rb(p), ...r]) };

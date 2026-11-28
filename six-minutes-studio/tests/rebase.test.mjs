@@ -72,3 +72,13 @@ test("rebaseDeep rewrites every string at any depth and leaves the rest", () => 
   assert.deepEqual(got, { out: "S:\\Youtube video ideas\\a\\x.mp4", list: ["S:\\Youtube video ideas\\b", { deep: "S:\\Youtube video ideas\\c" }], n: 3, flag: true, nothing: null, other: "C:\\Users\\x" });
   assert.equal(input.out, "N:\\Youtube video ideas\\a\\x.mp4");
 });
+
+test("withRebase also rebases a path after @ in a process argument (curl -F image=@path, --data-binary @path)", async () => {
+  const h = new FakeHost();
+  const seen = [];
+  h.spawnScript((cmd, args, opts, ctl) => { seen.push(args); ctl.exit(0); });
+  const w = withRebase(h, sp, N);
+  const p = w.spawn("curl", ["-F", "image=@S:\\Youtube video ideas\\Orkney\\HF-02_t1.png", "--data-binary", "@S:\\Youtube video ideas\\tmp\\b.json", "-F", "overwrite=true", "-F", "x=@C:\\Users\\a.png", "user@example"]);
+  await new Promise((r) => p.onExit(r));
+  assert.deepEqual(seen[0], ["-F", "image=@" + N + "\\Orkney\\HF-02_t1.png", "--data-binary", "@" + N + "\\tmp\\b.json", "-F", "overwrite=true", "-F", "x=@C:\\Users\\a.png", "user@example"]);
+});
