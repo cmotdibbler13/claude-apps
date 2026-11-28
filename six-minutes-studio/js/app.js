@@ -30,6 +30,7 @@ import { ensureProxy, toBlobUrl, openFull, revokeAll } from "./media.js";
 import { makeHiggsfieldRunner } from "./tools/higgsfield.js";
 import { makeBlenderRunner } from "./tools/blender.js";
 import { makeComfyRunner, i2vReady } from "./tools/comfyui.js";
+import { setupAnimate } from "./i2vmap.js";
 import { makeStableAudioStarter, makeStableAudioRunner } from "./tools/stableaudio.js";
 import { makeComfyStarter } from "./tools/comfystart.js";
 import { autostart, toolsLine } from "./autostart.js";
@@ -328,6 +329,14 @@ const probeSetup = {
   hasLaptop: () => app.peers.some((p) => p.role === "laptop"),
   laptopJobs: () => app.settings?.laptopJobs,
   toggleLaptopJobs: () => toggleLaptopJobs(),
+  animatePath: () => app.settings?.comfy?.i2v?.workflow ?? "",
+  // Animate workflow: map the exported workflow's boxes into comfy.i2v (shared), then re-read settings.
+  async setupAnimate(path) {
+    needRoot();
+    const done = await setupAnimate(app.host, app.root, path);
+    await reloadSettings();
+    return done;
+  },
   async save(patch) {
     needRoot();
     await saveComputerSettings(app.rawHost, app.root, await thisComputer(), patch);

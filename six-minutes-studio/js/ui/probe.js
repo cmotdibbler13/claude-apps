@@ -205,12 +205,15 @@ const FIXES = {
   "Stem Remixer": [["choose", "stemremixer"], ["install", "stemremixer"]],
   "Autocue join": [["choose", "autocue"], ["install", "autocue"]],
   "Python for installs": [["choose", "python"], ["get", "python"]],
+  "Animate workflow": [["animate", null]],
 };
-const FIX_LABEL = { root: "Choose\u2026", choose: "Choose where it is\u2026", install: "Install here\u2026" };
+const FIX_LABEL = { root: "Choose\u2026", choose: "Choose where it is\u2026", install: "Install here\u2026", animate: "Set it up\u2026" };
 const getLabel = (kind) => (kind === "pinokio" ? "Get it: Pinokio" : "Get it");
 
 export function fixesFor(r) {
-  if (!r || (r.name !== "Project folder" && (r.ok || r.neutral))) return [];
+  // Animate workflow is optional (a neutral row) but can still be set up from here; not on a laptop's "On the desktop" row.
+  const settable = r?.name === "Animate workflow" && !r.onDesktop;
+  if (!r || (r.name !== "Project folder" && (r.ok || (r.neutral && !settable)))) return [];
   return (FIXES[r.name] ?? []).map(([type, kind]) => (type === "get"
     ? { type, kind, label: getLabel(kind), url: GET_IT[kind] }
     : { type, kind, label: FIX_LABEL[type] }));
@@ -321,6 +324,28 @@ async function installPanel(host, app, python, install, rerun) {
     msg);
 }
 
+// Animate workflow: the file exported from ComfyUI (Workflow > Export (API)); Studio maps its boxes and saves that.
+export function animatePanel(setup, rerun) {
+  const msg = h("span", { class: "detail" });
+  const path = h("input", { type: "text", class: "fixpath", "aria-label": "Workflow file" });
+  path.value = setup.animatePath?.() ?? "";
+  const go = btn("Set it up", async () => {
+    const p = cleanPath(path.value);
+    if (!p) { say(msg, "Type where the exported workflow is."); return; }
+    go.disabled = true;
+    say(msg, "Reading the workflow\u2026");
+    let done;
+    try { done = await setup.setupAnimate(p); }
+    catch (e) { say(msg, String(e?.message ?? e)); go.disabled = false; return; }
+    say(msg, `${done} Checking again\u2026`);
+    await rerun();
+  });
+  return h("div", { class: "fixpanel" },
+    h("span", { class: "detail", text: "In ComfyUI open an image-to-video (i2v) template, run it once, then Workflow \u2192 Export (API) and save it here:" }),
+    h("div", { class: "fixtype" }, path, go),
+    msg);
+}
+
 function fixRow(host, r, ctx) {
   const area = h("div", { class: "fixarea" });
   const open = async (make) => {
@@ -336,6 +361,7 @@ function fixRow(host, r, ctx) {
     if (f.type === "get") buttons.push(btn(f.label, () => openLink(host, f.url).catch((e) => area.replaceChildren(h("span", { class: "err", text: String(e?.message ?? e) }))), { ghost: true }));
     else if (f.type === "root") buttons.push(btn(f.label, () => open(() => rootPanel(ctx.rawHost, ctx.root, ctx.setup.chooseRoot, ctx.rerun)), { ghost: true }));
     else if (f.type === "choose") buttons.push(btn(f.label, () => open(() => choosePanel(host, f.kind, ctx.save, ctx.rerun)), { ghost: true }));
+    else if (f.type === "animate" && ctx.setup?.setupAnimate) buttons.push(btn(f.label, () => open(() => animatePanel(ctx.setup, ctx.rerun)), { ghost: true }));
     else if (f.type === "install") buttons.push(btn(f.label, () => open(() => installPanel(host, f.kind, ctx.python, ctx.install, ctx.rerun)), { ghost: true }));
   }
   if (!buttons.length) return null;

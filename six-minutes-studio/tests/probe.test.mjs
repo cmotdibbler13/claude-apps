@@ -348,7 +348,7 @@ test("Pronunciations: passes when the file exists, else a warning (not a failure
 });
 
 // ---- Task 7: this computer, project folder, fix buttons ----
-import { fixesFor, choicePatch, roleLine, saveRoot, choosePanel, mountProbe, probeRow, ROLE_QUESTION, ON_DESKTOP, GRAPHICS_ROWS, ROLE_RESTART } from "../js/ui/probe.js";
+import { fixesFor, choicePatch, roleLine, saveRoot, choosePanel, animatePanel, mountProbe, probeRow, ROLE_QUESTION, ON_DESKTOP, GRAPHICS_ROWS, ROLE_RESTART } from "../js/ui/probe.js";
 import { GET_IT } from "../js/findtools.js";
 
 function withDom(fn) {
@@ -445,7 +445,9 @@ test("fix buttons by kind for failing rows; passing and neutral rows get none", 
   assert.deepEqual(f("Project folder", { ok: true }), [["root", null, "Choose…"]]);
   assert.deepEqual(f("curl"), []);
   assert.deepEqual(fixesFor({ name: "ffmpeg", ok: true, detail: "ok" }), []);
-  assert.deepEqual(fixesFor({ name: "Animate workflow", ok: false, neutral: true, detail: "x" }), []);
+  assert.deepEqual(f("Animate workflow", { neutral: true }), [["animate", null, "Set it up…"]]);
+  assert.deepEqual(f("Animate workflow", { neutral: true, onDesktop: true }), []);
+  assert.deepEqual(fixesFor({ name: "Animate workflow", ok: true, detail: "ready" }), []);
   for (const x of fixesFor({ name: "Blender", ok: false })) if (x.type === "get") assert.equal(x.url, GET_IT.blender);
   assert.equal(fixesFor({ name: "Stable Audio", ok: false })[0].url, "https://pinokio.computer/");
 });
@@ -778,4 +780,26 @@ test("the desktop's This computer row shows Laptop jobs and the same toggle as t
   mountProbe(host, button, list, () => ({ ...settings, role: "laptop" }), null, () => ({}), null, null, () => null, setup);
   await button.onclick();
   assert.doesNotMatch(textOf(list.children[0]), /Laptop jobs/);
+}));
+
+test("Animate workflow: Set it up reads the path (quotes dropped), says what it found, then Probe runs again", () => withDom(async () => {
+  const calls = [];
+  let reran = 0, fail = null;
+  const setup = { animatePath: () => "S:\\Youtube video ideas\\ComfyUI workflows\\animate_i2v.json",
+    setupAnimate: async (p) => { calls.push(p); if (fail) throw new Error(fail); return "Set up. Found picture: box 78."; } };
+  const panel = animatePanel(setup, async () => { reran++; });
+  const field = all(panel, (x) => x.tag === "input")[0];
+  assert.equal(field.value, "S:\\Youtube video ideas\\ComfyUI workflows\\animate_i2v.json");
+  field.value = '"D:\\exports\\i2v.json"';
+  await press(byText(panel, "Set it up"));
+  assert.deepEqual(calls, ["D:\\exports\\i2v.json"]);
+  assert.equal(reran, 1);
+  assert.match(textOf(panel), /Found picture: box 78/);
+  fail = "The workflow has no Load Image box.";
+  const p2 = animatePanel(setup, async () => { reran++; });
+  const go = byText(p2, "Set it up");
+  await press(go);
+  assert.equal(reran, 1, "a failure doesn't re-run Probe");
+  assert.match(textOf(p2), /no Load Image box/);
+  assert.equal(go.disabled, false);
 }));
