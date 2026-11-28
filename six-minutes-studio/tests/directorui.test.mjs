@@ -46,7 +46,7 @@ test("stop 1 needs a portrait before Approve", () => withDom(() => {
   const calls = [];
   const st = { audio: { score: { chosen: 1, takes: [take(1, "a.mp3"), take(2, "b.mp3")] } }, mix: { mix: { files: { mp3: "m.mp3" }, at: 1 } },
     presenter: { portraits: { chosen: 0, takes: [take(1, "p1.png"), take(2, "p2.png")] } } };
-  const d = dir({ stop: "mix", previews: { 2: "pv.mp3" }, picks: { score: { reason: "Warmer" } } });
+  const d = dir({ stop: "mix", previews: { 2: "pv.mp3" }, picks: { SCORE: { reason: "Warmer" } } });
   let el = render(mk(d, st), calls);
   assert.equal(byText(el, "Approve the mix")[0].disabled, true);
   assert.match(textOf(el), /Up to 8 credits for pictures and on camera; 1 cost unknown/);
@@ -165,4 +165,9 @@ test("ceiling stop with an unknown need has no Raise button", () => withDom(() =
   assert.equal(buttons(el).filter((b) => /^Raise/.test(textOf(b))).length, 0);
   click(byText(el, "Pause")[1] ?? byText(el, "Pause")[0]);
   assert.ok(calls.every((c) => c[0] !== "raise"));
+}));
+
+test("a press that failed shows its message, on or off", () => withDom(() => {
+  assert.match(textOf(render(mk(dir(), {}, { uiError: "Couldn't start: no photos." }))), /Couldn't start: no photos\./);
+  assert.match(textOf(render({ state: { director: null }, costs: {}, uiError: "Couldn't start: no photos." })), /Couldn't start: no photos\./);
 }));

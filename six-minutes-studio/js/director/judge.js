@@ -3,6 +3,7 @@ import { askJson, ClaudeError } from "../claude.js";
 import { readImages, canSendImages } from "../images.js";
 import { runProcess } from "../proc.js";
 import { tool } from "../toolpaths.js";
+import { join } from "../paths.js";
 
 const FFMPEG_MS = 2 * 60 * 1000;
 const FRACTIONS = [0.1, 0.5, 0.9];
@@ -74,7 +75,8 @@ export async function pickTake(host, { asset, takes: all, dir }) {
   const count = Math.min(3, Math.floor(max / takes.length));
   const paths = [], listed = [];
   for (const t of takes) {
-    const base = String(t.file).replace(/\.[^.\\/]+$/, "");
+    // dir: the folder for the stills (the film's tmp folder); without it they sit beside the take.
+    const base = dir ? join(dir, `${asset.id}_t${t.n}`) : String(t.file).replace(/\.[^.\\/]+$/, "");
     const stills = await stillsFor(host, t.file, { lengthS: t.lengthS, outBase: base, count });
     listed.push({ n: t.n, tool: t.tool, stills: stills.map((_, i) => paths.length + i + 1) });
     paths.push(...stills);

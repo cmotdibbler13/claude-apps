@@ -47,7 +47,7 @@ function stop1(m, actions) {
   const d = st.director;
   const sc = st.audio?.score;
   const mixFile = st.mix?.mix?.files?.mp3 ?? st.mix?.mix?.files?.wav ?? null;
-  const pick = d.picks?.score ?? null;
+  const pick = d.picks?.SCORE ?? null;
   const others = (sc?.takes ?? []).filter((t) => t.status === "done" && t.n !== sc.chosen);
   const pt = st.presenter?.portraits?.takes ?? [];
   const portraits = pt.filter((t) => t.status === "done" && t.file);
@@ -131,13 +131,16 @@ const STOPS = { mix: stop1, sheet: stop2, oncam: stop3, ceiling: ceilingStop };
 
 export function directorPanel(m, actions) {
   const d = m.state?.director;
+  // m.uiError: the last panel press that failed (shown until the next press).
+  const uiError = m.uiError ? h("p", { class: "err", text: m.uiError }) : null;
   if (!d?.on) {
     return h("section", { class: "panel director", "aria-label": "Claude directs" },
-      h("h2", { text: "Claude directs" }), h("p", { text: startLine(m.costs) }), btn(START, () => actions.start()));
+      h("h2", { text: "Claude directs" }), h("p", { text: startLine(m.costs) }), uiError, btn(START, () => actions.start()));
   }
   const mine = !d.runner || d.runner === m.thisComputer;
   const head = [h("h2", { text: "Claude directs" })];
   if (d.error?.text) head.push(h("p", { class: "err", text: d.error.text }));
+  if (uiError) head.push(uiError);
   if (!mine) {
     const away = d.paused || !m.runnerSeen;
     return h("section", { class: "panel director readonly", "aria-label": "Claude directs" }, ...head,

@@ -10,6 +10,9 @@
 // ops: one async function per Move.op (same names), each called with the move, plus approveMixStop, approveSheet
 // and approveOnCam for the three stops. stop() only stops this executor kicking (the film was closed); the saved
 // state stays as it is. Jon's actions refuse on the other computer: only the computer that started it runs a film.
+// takeOver() moves a film to this computer when it is paused, or its computer isn't seen (runnerSeen(name), from
+// presence), so a film is never stranded on a computer that is off. An op that fails after stop() (the film was
+// closed under it) doesn't pause the film: it carries on from its saved state when the film is opened again.
 import { nextMove, startDirector } from "./plan.js";
 import { addSpend, raise as raiseCeiling } from "./ceiling.js";
 
@@ -17,7 +20,7 @@ const STOP_OPS = { mix: "approveMixStop", sheet: "approveSheet", oncam: "approve
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const viewKey = (view) => JSON.stringify(view ?? {}, (k, v) => (v instanceof Set ? [...v].sort() : v));
 
-export function makeDirector({ store, ops, gatherView, computer, now = Date.now, log, sleep = defaultSleep, debounceMs = 500, maxWaitMs = 2000 }) {
+export function makeDirector({ store, ops, gatherView, computer, now = Date.now, log, sleep = defaultSleep, debounceMs = 500, maxWaitMs = 2000, runnerSeen = () => true }) {
   const say = async (text) => {
     try { await (log ?? ((t) => store.log(t)))(text); } catch { /* the log is best effort */ }
   };
@@ -77,9 +80,12 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
       if (!ready()) return false;
       move = nextMove(store.state, view);
       if (move.stop) {
+        const need = move.stop === "ceiling" ? (move.need ?? null) : null;
+        const d = store.state.director;
+        if (d.stop === move.stop && (d.raiseNeed ?? null) === need) return false; // already saved: a save would kick again
         await store.update((s) => {
           s.director.stop = move.stop;
-          s.director.raiseNeed = move.stop === "ceiling" ? (move.need ?? null) : null;
+          s.director.raiseNeed = need;
         });
         return false;
       }
@@ -104,6 +110,7 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
       lastRun = { ...key, state: before };
       return true;
     } catch (e) {
+      if (stopped) return false; // the film was closed under the op
       await pauseWith(move?.op, e?.message || String(e));
       return false;
     }
@@ -166,6 +173,22 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
     carryOnKicking();
   }
 
+  // The film runs on this computer from now on: allowed while it is paused, or when its computer isn't seen.
+  async function takeOver() {
+    if (!store.state.director?.on) throw new Error("Claude isn't making this film.");
+    const allowed = (d) => d.runner === computer || d.paused || !runnerSeen(d.runner);
+    if (!allowed(store.state.director)) throw new Error(`Claude is running this film on ${store.state.director.runner}.`);
+    stopped = false;
+    lastRun = null;
+    await store.update((s) => {
+      const d = s.director;
+      if (!d?.on) throw new Error("Claude isn't making this film.");
+      if (!allowed(d)) throw new Error(`Claude is running this film on ${d.runner}.`);
+      d.runner = computer;
+    });
+    carryOnKicking();
+  }
+
   // Stops this executor; resolves once a move that is running has finished.
   function stop() {
     stopped = true;
@@ -173,5 +196,5 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
     return running ? loop : Promise.resolve();
   }
 
-  return { start, pause, carryOn, kick, stop, approveStop, raise };
+  return { start, pause, carryOn, kick, stop, approveStop, raise, takeOver };
 }

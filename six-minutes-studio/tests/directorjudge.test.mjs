@@ -152,3 +152,12 @@ test("no takes: same error whether or not pictures can be sent", async () => {
     await assert.rejects(pickTake(t.host, { asset, takes: [], dir: DIR }), (e) => e instanceof ClaudeError && e.code === "invalid");
   }
 });
+
+test("stills go into the folder given, never beside the takes", async () => {
+  const stills = "S:\\Film A\\studio\\tmp\\director_stills";
+  const t = setup({ answer: () => ({ pick: 2, runnerUp: 1, reason: "ok", goodEnough: true }) });
+  await withFiles(t);
+  await t.host.fs.mkdir(stills);
+  await pickTake(t.host, { asset, takes, dir: stills });
+  assert.deepEqual(t.procs.map((p) => p.args[p.args.length - 1]), [1, 2, 3].map((i) => `${stills}\\${asset.id}_t2_s${i}.png`));
+});

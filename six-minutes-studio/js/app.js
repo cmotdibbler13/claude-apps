@@ -29,7 +29,7 @@ import { startTake, approve, unapprove, choose, setTool, setPreferComfy, addBlen
 import { ensureProxy, toBlobUrl, openFull, revokeAll } from "./media.js";
 import { makeHiggsfieldRunner } from "./tools/higgsfield.js";
 import { makeBlenderRunner } from "./tools/blender.js";
-import { makeComfyRunner, i2vReady } from "./tools/comfyui.js";
+import { makeComfyRunner, i2vReady, t2iReady } from "./tools/comfyui.js";
 import { setupAnimate, setupDrawing, mapT2i, findExports as findI2vExports, exportFolders } from "./i2vmap.js";
 import { makeStableAudioStarter, makeStableAudioRunner } from "./tools/stableaudio.js";
 import { makeComfyStarter } from "./tools/comfystart.js";
@@ -41,7 +41,11 @@ import { planAudio, addCue, editItem, getEstimate, rewriteFromNote, startAudioTa
 import { makeVoiceJoinRunner } from "./tools/voicejoin.js";
 import { makeStemFitRunner, listExports } from "./tools/stemfit.js";
 import { makeMixdownRunner } from "./tools/mixdown.js";
-import { startFit, startMix, useStemRemixerExport, approveMix, parseCsv, openFitInStemRemixer, stemExportDir, pastedPath, goodFrame } from "./mixplan.js";
+import { startFit, startMix, useStemRemixerExport, approveMix, parseCsv, openFitInStemRemixer, stemExportDir, pastedPath, goodFrame, joinStale } from "./mixplan.js";
+import { canSendImages } from "./images.js";
+import { makeDirector } from "./director/run.js";
+import { makeOps } from "./director/ops.js";
+import { stepStatus } from "./director/plan.js";
 import { mountProbe, saveRoot } from "./ui/probe.js";
 import { approvePart2, part2InFlight, alreadyText } from "./part2run.js";
 import { createFilm, currentDraft, part1Busy, writeScript, redoOne, editClip, editLists, restoreDraft, setPicks, approvePart1 } from "./part1run.js";
@@ -63,6 +67,7 @@ import { prompterBar } from "./ui/prompter.js";
 const $ = (id) => document.getElementById(id);
 const msg = (e) => String(e?.message ?? e);
 const LAYOUT_KEY = "six-minutes-studio.reviewLayout";
+const FILM_CLOSED = "The film was closed.";
 // For everything made before (or kept across) a root change: always the current app.host.
 const live = liveHost(() => app.host);
 
@@ -282,6 +287,7 @@ async function renderNow() {
       part2Ui: part2UiNow(),
       archiveUi: archiveUiNow(),
       role: app.settings?.role ?? "desktop", localTools: app.settings?.localTools ?? [],
+      director: directorModelNow(),
     });
     r.paceSource = model.mix?.pacing?.source ?? null;
     // No voiceover player in the review now (a rejoin is running, or the mix is current): stop the old one, unseen.
@@ -341,6 +347,7 @@ async function reloadSettings() {
   Object.assign(app.settings, fresh);
   setToolPaths(app.settings);
   await refreshRoleNeeded();
+  kickDirector(); // a workflow set up in Probe lets the director carry on
 }
 
 // A new computer (no role, not the desktop on S:): Probe asks first and Films says to open Probe.
@@ -459,10 +466,10 @@ async function loadRoot() {
     });
     const saved = await readSavedJobs(host, file, { onMovedAside: (name) => { app.movedAside = { name }; } });
     app.session = makeFilmSession({
-      host, jobs: app.jobs, onSaved: () => render(),
+      host, jobs: app.jobs, onSaved: () => { render(); kickDirector(); },
       onSaveError: (message, film) => { app.stateError = message ? { film, message } : null; render(); },
     });
-    app.jobs.onChange((list) => { onJobsChanged(list); render(); });
+    app.jobs.onChange((list) => { onJobsChanged(list); render(); kickDirector(); });
     app.jobs.onPersistError(() => render());
     app.jobs.restore(saved);
   }
@@ -493,6 +500,7 @@ const filmsActions = {
 };
 
 function resetReview() {
+  closeDirector();
   app.review?.bar?.attach(null);
   stopTake();
   unfollow();
@@ -525,6 +533,7 @@ async function openReview(dir) {
     resetReview();
     app.film = film;
     app.store = store;
+    openDirector(store);
   }
   showView("review");
   refreshI2v();
@@ -619,7 +628,8 @@ function pollNarration() {
     try {
       const before = JSON.stringify(app.review?.narration ?? null);
       await refreshNarration();
-      if (JSON.stringify(app.review?.narration ?? null) !== before) render();
+      // The director waits on the line script and the takes too: a change is news for it.
+      if (JSON.stringify(app.review?.narration ?? null) !== before) { render(); kickDirector(); }
     } finally { busy = false; }
   };
   tick();
@@ -734,7 +744,7 @@ function loadTranscript() {
   if (!f?.transcript || !app.host) return Promise.resolve(f ? r.transcript ?? null : null);
   if (r.transcriptFor?.at === f.at && r.transcriptFor?.path === f.transcript) return r.transcriptFor.p;
   const p = app.host.fs.read(f.transcript, "utf8").then((t) => JSON.parse(t)).catch((e) => { console.error(e); return null; })
-    .then((t) => { if (app.review === r && r.transcriptFor?.p === p) { r.transcript = t; r.transcriptAt = f.at; render(); } return t; });
+    .then((t) => { if (app.review === r && r.transcriptFor?.p === p) { r.transcript = t; r.transcriptAt = f.at; render(); kickDirector(); } return t; });
   r.transcriptFor = { at: f.at, path: f.transcript, p };
   return p;
 }
@@ -818,6 +828,21 @@ async function runApplyPauses() {
   }
 }
 
+// The Join press (the button and the director): resolves once the join is queued, or with the reason it couldn't be.
+async function joinNow(allowFlagged = false) {
+  const r = app.review;
+  let begun = false, started;
+  const queued = new Promise((res) => { started = res; });
+  const run = applyPauses(mixCtx(), { joinOnly: true, allowFlagged: !!allowFlagged, onStarted: () => { begun = true; started(); } });
+  run.then((res) => { if (res?.withoutPauses && app.review === r) { r.paceInfo = JOINED_WITHOUT; render(); } }, (e) => {
+    if (!begun || app.review !== r) return;
+    const st = app.store?.state?.mix?.voiceover?.status;
+    if (st === "failed" || st === "interrupted") return;
+    r.paceError = msg(e); render();
+  });
+  await Promise.race([queued, run]);
+}
+
 // Once a voiceover is joined (and when Review opens on a film that has one), Claude's start times for the
 // sound effects come from its timings. proposeStarts never overwrites a time Jon set.
 async function proposeOnce() {
@@ -845,26 +870,38 @@ async function findScript(dir, handoverText) {
   return hit ? readText(join(dir, hit.name)) : null;
 }
 
+// The film's Part 1 handover and script, as the shot list and the music plan read them.
+async function filmTexts() {
+  const dir = app.film.dir;
+  const handoverText = await readText(join(dir, "handover", "part1_handover.md"));
+  if (handoverText === null) throw new Error("Couldn't read handover\\part1_handover.md.");
+  const scriptText = await findScript(dir, handoverText);
+  if (scriptText === null) throw new Error("Couldn't find the script. Add its path to part1_handover.md.");
+  return { handoverText, scriptText };
+}
+
+// Make shot list (the button and the director): throws when the shot list can't be made.
+async function planShotsNow() {
+  const r = app.review, store = app.store;
+  const { handoverText, scriptText } = await filmTexts();
+  // The to-camera lines come from the line script: read it now if Narration hasn't yet, so no b-roll is planned on them.
+  if (!r.lineScript && !store.state.presenter?.lines?.length) await refreshNarration();
+  if (app.review !== r || app.store !== store) throw new Error(FILM_CLOSED);
+  if (!r.lineScript && !r.narration?.missingScript && !store.state.presenter?.lines?.length) {
+    throw new Error("The line script is still loading. Try again in a moment.");
+  }
+  await buildShotList(app.host, store, { scriptText, handoverText, cameraLines: cameraLinesNow() });
+}
+
 async function makeShotList() {
   const r = app.review;
   if (r.making) return;
   userStarted();
   r.making = true; r.listError = null; render();
   try {
-    const dir = app.film.dir;
-    const handoverText = await readText(join(dir, "handover", "part1_handover.md"));
-    if (handoverText === null) throw new Error("Couldn't read handover\\part1_handover.md.");
-    const scriptText = await findScript(dir, handoverText);
-    if (scriptText === null) throw new Error("Couldn't find the script. Add its path to part1_handover.md.");
-    // The to-camera lines come from the line script: read it now if Narration hasn't yet, so no b-roll is planned on them.
-    if (!r.lineScript && !app.store.state.presenter?.lines?.length) await refreshNarration();
-    if (app.review !== r) return;
-    if (!r.lineScript && !r.narration?.missingScript && !app.store.state.presenter?.lines?.length) {
-      throw new Error("The line script is still loading. Try again in a moment.");
-    }
-    await buildShotList(app.host, app.store, { scriptText, handoverText, cameraLines: cameraLinesNow() });
+    await planShotsNow();
   } catch (e) {
-    r.listError = msg(e);
+    if (app.review === r && msg(e) !== FILM_CLOSED) r.listError = msg(e);
   } finally {
     r.making = false;
     render();
@@ -983,18 +1020,19 @@ const onCameraActions = {
 };
 
 // ---- music and sound effects ----
+async function planMusicNow() {
+  const store = app.store;
+  const { handoverText, scriptText } = await filmTexts();
+  await planAudio(app.host, store, { scriptText, handoverText });
+}
+
 async function planMusic() {
   const r = app.review;
   if (r.planning) return;
   userStarted();
   r.planning = true; r.planError = null; render();
   try {
-    const dir = app.film.dir;
-    const handoverText = await readText(join(dir, "handover", "part1_handover.md"));
-    if (handoverText === null) throw new Error("Couldn't read handover\\part1_handover.md.");
-    const scriptText = await findScript(dir, handoverText);
-    if (scriptText === null) throw new Error("Couldn't find the script. Add its path to part1_handover.md.");
-    await planAudio(app.host, app.store, { scriptText, handoverText });
+    await planMusicNow();
   } catch (e) {
     if (app.review === r) r.planError = msg(e);
   } finally {
@@ -1138,6 +1176,133 @@ async function copyMessage(text, box) {
     try { box?.focus(); box?.select(); } catch { /* nothing more to do */ }
   }
 }
+
+// ---- Claude directs: one director per open film ----
+// It runs only here when this computer started it (director.runner), and only while the film is open: every saved
+// change and every job change kicks it; opening another film stops it (its saved state stays for next time).
+const sameName = (a, b) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
+const runnerSeen = (name) => !!name && (sameName(name, app.computer) || app.peers.some((p) => sameName(p.computer, name) && p.seen));
+
+function openDirector(store) {
+  closeDirector();
+  // Every call checks the director's film is still the one open, so nothing it does lands on another film.
+  const own = () => { if (app.store !== store) throw new Error(FILM_CLOSED); };
+  const ops = makeOps({
+    ctx: () => { own(); return ctx(); },
+    mixCtx: () => { own(); return mixCtx(); },
+    root: () => app.root,
+    planShots: () => { own(); return planShotsNow(); },
+    planMusic: () => { own(); return planMusicNow(); },
+    join: () => { own(); return joinNow(false); },
+    filmTexts: () => { own(); return filmTexts(); },
+    lastLook: async () => { try { return app.root ? await lastLook(app.host, app.root, store.dir) : null; } catch { return null; } },
+    estimate: (tool, input) => estimateCredits(app.host, tool, input),
+  });
+  const d = makeDirector({ store, ops, gatherView: () => gatherView(store, ops), computer: app.computer, now: () => app.host.now(), runnerSeen });
+  app.director = { store, ops, d };
+  kickDirector();
+}
+function closeDirector() {
+  const cur = app.director;
+  app.director = null;
+  if (cur) cur.d.stop().catch((e) => console.error(e));
+}
+function kickDirector() {
+  const cur = app.director;
+  if (!cur || app.store !== cur.store) return;
+  cur.d.kick().catch((e) => console.error(e));
+}
+
+// What the step machine needs to know that isn't in the film's state (plan.js: view).
+async function gatherView(store, ops) {
+  const r = app.review, st = store.state;
+  const comfy = app.settings?.comfy ?? {};
+  const ok = (p) => Promise.resolve(p).then((v) => !!v?.ok, () => false);
+  const [broll, t2i, i2v, canSee] = await Promise.all([
+    comfy.workflow ? Promise.resolve(app.host.fs.exists(comfy.workflow)).catch(() => false) : false,
+    ok(t2iReady(app.host, comfy)), ok(i2vReady(app.host, comfy)), canSendImages(app.host),
+  ]);
+  const busyIds = new Set();
+  for (const j of app.jobs?.list() ?? []) {
+    if ((j.status === "queued" || j.status === "running") && j.assetId && filmKey(j.film) === filmKey(store.dir)) busyIds.add(j.assetId);
+  }
+  for (const k of store.pending ?? []) busyIds.add(String(k).split("#")[0]);
+  const view = {
+    hasLineScript: !!(r.lineScript?.path && r.lineScript?.name),
+    joinStale: joinStale(st.mix?.voiceover, r.narration),
+    transcript: r.transcript ?? null, transcriptAt: r.transcript ? r.transcriptAt ?? null : undefined,
+    comfy: { broll: !!broll, t2i, i2v }, canSeePictures: !!canSee,
+    scoreCost: st.audio?.score?.est?.credits ?? null,
+    sfxCost: await ops.sfxCosts(),
+    busyIds, part2InFlight: !!part2InFlight(),
+  };
+  if (app.review === r && app.store === store) { r.dview = view; render(); }
+  return view;
+}
+
+// The panel's model: steps from the last view gathered (or an empty one before the first pass).
+function directorModelNow() {
+  const st = app.store?.state;
+  if (!st || !app.director) return null;
+  const r = app.review;
+  const view = r.dview ?? { busyIds: new Set() };
+  const score = st.audio?.score?.est?.credits;
+  const portrait = estimatesView().portrait;
+  return {
+    state: st, steps: st.director?.on ? stepStatus(st, view) : [],
+    view: { comfy: view.comfy ?? null, busyIds: [...(view.busyIds ?? [])].sort() },
+    thisComputer: app.computer, runnerSeen: runnerSeen(st.director?.runner), uiError: r.directorError ?? null,
+    costs: { scores: Number.isFinite(score) ? score * 2 : null, portraits: Number.isFinite(portrait) ? portrait * 2 : null },
+  };
+}
+
+// Jon's own choice on a card: the director never overrides it. Nothing to mark when Claude isn't making the film.
+async function markJon(id, opts) {
+  if (app.director?.store === app.store) await app.director.ops.markJon(id, opts);
+}
+
+// One panel press at a time; a failure shows in the panel until the next press.
+function directorAction(fn) {
+  return async (...a) => {
+    const r = app.review, cur = app.director;
+    if (!cur || r.directorBusy) return;
+    r.directorBusy = true; r.directorError = null; render();
+    try { await fn(cur, ...a); } catch (e) { if (app.review === r) r.directorError = msg(e); }
+    finally { r.directorBusy = false; render(); }
+  };
+}
+
+const directorActions = {
+  start: directorAction(async ({ d }) => { userStarted(); await d.start(); }),
+  pause: directorAction(({ d }) => d.pause()),
+  carryOn: directorAction(({ d }) => d.carryOn()),
+  raise: directorAction(({ d }, by) => d.raise(by)),
+  approveStop: directorAction(({ d }, kind, opts) => d.approveStop(kind, opts)),
+  takeOver: directorAction(({ d }) => d.takeOver()),
+  useScore: directorAction(({ ops }, n) => ops.useScore(n)),
+  usePortrait: directorAction(async ({ ops }, n) => { await ops.usePortrait(n); forgetClipEstimates(); }),
+  // Two more portraits cost credits: like Make portraits, an unknown cost asks for a second press.
+  anotherLook: directorAction(async ({ ops }) => {
+    if (!paid("ANOTHER-LOOK", estimatesView().portrait)) return;
+    userStarted();
+    await ops.anotherLook();
+  }),
+  swap: directorAction(({ ops }, id) => ops.swap(id)),
+  // The card's own Redo (its cost check included); the take is Jon's from then on.
+  redo: directorAction(async (cur, id, note) => {
+    if (!(await reviewActions.redo(id, note))) throw new Error(app.review.cardErrors.get(id) ?? `${id} wasn't redone.`);
+  }),
+  useLibrary: directorAction(({ ops }, id) => ops.useLibraryByHand(id)),
+  keep: directorAction(({ ops }, id) => ops.keep(id)),
+  drop: directorAction(({ ops }, id) => ops.drop(id)),
+  preview: (file) => preview(file),
+  // The panel's own players (one per score preview), apart from the Mix step's, so neither replaces the other.
+  audioPlayer: (slot, file, key, label) => {
+    const own = slot === "preview" ? `director-preview:${key}` : `director-${slot}`;
+    players[own] ??= { key: null, el: null };
+    return audioEl(own, file, key, label);
+  },
+};
 
 // ---- New film (Films page) ----
 // app.nf: the open form ({ form, folders, briefs, taken, pending, error, busy }), or null.
@@ -1410,12 +1575,14 @@ const reviewActions = {
   }),
   approve: cardAction((id) => approve(ctx(), id)),
   unapprove: cardAction((id) => unapprove(ctx(), id)),
-  choose: cardAction((id, n) => choose(ctx(), id, n)),
+  // Jon's choices are his: the director never changes them (picks[id].by = "jon").
+  choose: cardAction(async (id, n) => { await choose(ctx(), id, n); await markJon(id, { n }); }),
   redo: cardAction(async (id, note) => {
     if (!note || !note.trim()) throw new Error("Write a note saying what should change.");
     if (!paid(id, clipEstimate(id))) return;
     userStarted();
     await startTake(ctx(), id, { note: note.trim() });
+    await markJon(id);
     app.review.noteFor = null; app.review.draft = "";
   }),
   make3d: cardAction((id) => addBlender3d(ctx(), id)),
@@ -1470,6 +1637,7 @@ const reviewActions = {
     userStarted();
     const item = id === "SCORE" ? app.store.state.audio?.score : app.store.state.audio?.sfx?.find((x) => x.id === id);
     const paid = id === "SCORE" || item?.source === "elevenlabs";
+    await markJon(id);
     if (paid) {
       await rewriteFromNote(ctx(), id, note.trim());
       fields.delete(`au-${id}-prompt`);
@@ -1481,7 +1649,7 @@ const reviewActions = {
       app.review.noteFor = null; app.review.draft = "";
     }
   }),
-  chooseAudio: cardAction((id, n) => chooseAudio(ctx(), id, n)),
+  chooseAudio: cardAction(async (id, n) => { await chooseAudio(ctx(), id, n); await markJon(id, { n }); }),
   approveAudio: cardAction((id) => approveAudio(ctx(), id)),
   unapproveAudio: cardAction((id) => unapproveAudio(ctx(), id)),
   startStableAudio: () => { startStableAudio(); },
@@ -1491,17 +1659,7 @@ const reviewActions = {
   // before that shows on the card, the join's own failure on its step, anything after it under the review.
   joinVoiceover: stepAction("VOICEOVER", async (allowFlagged) => {
     userStarted();
-    const r = app.review;
-    let begun = false, started;
-    const queued = new Promise((res) => { started = res; });
-    const run = applyPauses(mixCtx(), { joinOnly: true, allowFlagged: !!allowFlagged, onStarted: () => { begun = true; started(); } });
-    run.then((res) => { if (res?.withoutPauses && app.review === r) { r.paceInfo = JOINED_WITHOUT; render(); } }, (e) => {
-      if (!begun || app.review !== r) return;
-      const st = app.store?.state?.mix?.voiceover?.status;
-      if (st === "failed" || st === "interrupted") return;
-      r.paceError = msg(e); render();
-    });
-    await Promise.race([queued, run]);
+    await joinNow(allowFlagged);
   }),
   fitScore: stepAction("FIT", async (note) => {
     if (note !== undefined && !String(note).trim()) throw new Error("Write a note saying what should change.");
@@ -1578,6 +1736,7 @@ const reviewActions = {
   field: (k) => fields.get(k),
   setField(k, v) { if (v === undefined) fields.delete(k); else fields.set(k, v); },
   rendering: () => rendering,
+  director: directorActions,
 };
 
 // ---- boot ----

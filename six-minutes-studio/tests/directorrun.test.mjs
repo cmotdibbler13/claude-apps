@@ -26,7 +26,7 @@ function make(store, ops, o = {}) {
   const sleeps = [];
   const d = makeDirector({
     store, ops, gatherView: async () => view(o.view), computer: o.computer ?? ME, now: () => 777,
-    log: (t) => logged.push(t), sleep: o.sleep ?? (async (ms) => { sleeps.push(ms); }),
+    log: (t) => logged.push(t), sleep: o.sleep ?? (async (ms) => { sleeps.push(ms); }), runnerSeen: o.runnerSeen,
   });
   return { d, logged, sleeps };
 }
@@ -260,4 +260,67 @@ test("carryOn at a ceiling stop clears the need", async () => {
   assert.equal(store.state.director.stop, null);
   assert.equal(store.state.director.raiseNeed, null);
   d.stop();
+});
+
+test("takeOver: only when the director is paused or its computer isn't seen; then it runs here", async () => {
+  const fill = (s) => { s.assets = []; };
+  // Running on the laptop, which is seen: refused, nothing saved.
+  let store = await setup(startDirector({}, { runner: "LAPTOP", now: 1 }), fill);
+  const calls = [];
+  const ops = { planShots: async () => { calls.push("planShots"); await store.update((s) => { s.assets = [shot()]; }); } };
+  let m = make(store, ops, { runnerSeen: () => true });
+  const before = structuredClone(store.state);
+  await assert.rejects(m.d.takeOver(), { message: "Claude is running this film on LAPTOP." });
+  assert.deepEqual(store.state, before);
+
+  // The laptop isn't seen: this computer takes the film and carries on.
+  m = make(store, ops, { runnerSeen: (name) => name !== "LAPTOP" });
+  await m.d.takeOver();
+  assert.equal(store.state.director.runner, ME);
+  await m.d.kick();
+  assert.deepEqual(calls, ["planShots"]);
+
+  // Paused on a laptop that is seen: allowed; it stays paused until Carry on.
+  store = await setup({ ...startDirector({}, { runner: "LAPTOP", now: 1 }), paused: true }, fill);
+  const ops2 = { planShots: async () => { calls.push("again"); await store.update((s) => { s.assets = [shot()]; }); } };
+  m = make(store, ops2, { runnerSeen: () => true });
+  await m.d.takeOver();
+  assert.equal(store.state.director.runner, ME);
+  assert.equal(store.state.director.paused, true);
+  await m.d.carryOn();
+  await m.d.kick();
+  assert.deepEqual(calls, ["planShots", "again"]);
+});
+
+test("takeOver with no director refuses", async () => {
+  const store = await setup(null);
+  const { d } = make(store, {});
+  await assert.rejects(d.takeOver(), { message: "Claude isn't making this film." });
+});
+
+test("an op that fails after the film was closed doesn't pause the director", async () => {
+  const store = await setup(startDirector({}, { runner: ME, now: 1 }));
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { d } = make(store, { planShots: async () => { await gate; throw new Error("The film was closed."); } });
+  const run = d.kick();
+  await new Promise((r) => setTimeout(r, 2));
+  const stopping = d.stop();
+  release();
+  await Promise.all([run, stopping]);
+  assert.equal(store.state.director.paused, false);
+  assert.equal(store.state.director.error, null);
+});
+
+test("a stop already saved is not saved again (each save kicks the director)", async () => {
+  const store = await setup(afterStop1({ ceiling: null }), (s) => { s.assets = [shot()]; });
+  const { d } = make(store, {});
+  await d.kick();
+  assert.equal(store.state.director.stop, "ceiling");
+  let saves = 0;
+  const update = store.update;
+  store.update = (fn) => { saves++; return update(fn); };
+  await d.kick();
+  await d.kick();
+  assert.equal(saves, 0);
 });
