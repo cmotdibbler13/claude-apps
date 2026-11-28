@@ -338,12 +338,22 @@ test("setTool refuses while a take is busy", async () => {
   await assert.rejects(() => setTool(c2, "HF-03", "comfyui"), /has a take in progress/);
 });
 
-test("setTool rejects comfyui on lineart or blender, and unknown shots or tools", async () => {
+test("setTool rejects comfyui on blender, and unknown shots or tools", async () => {
   const { ctx } = await setup([hf(), bl(), br()], idle3);
-  await assert.rejects(() => setTool(ctx, "HF-01", "comfyui"), /b-roll/);
-  await assert.rejects(() => setTool(ctx, "HF-02", "comfyui"), /b-roll/);
+  await assert.rejects(() => setTool(ctx, "HF-02", "comfyui"), /b-roll or line art/);
   await assert.rejects(() => setTool(ctx, "HF-09", "comfyui"), /Unknown shot/);
   await assert.rejects(() => setTool(ctx, "HF-03", "blender"), /tool/i);
+});
+
+test("setTool lets line art use ComfyUI, and its take writes a .png", async () => {
+  const { ctx, store, jobs } = await setup([hf()], idle3);
+  await setTool(ctx, "HF-01", "comfyui");
+  assert.equal(store.state.assets[0].tool, "comfyui");
+  assert.ok((await store.readLog()).some((l) => l.text === "HF-01 now uses ComfyUI"));
+  await startTake(ctx, "HF-01");
+  const [j] = jobs.list();
+  assert.equal(j.tool, "comfyui");
+  assert.match(j.input.out, /HF-01_t1\.png$/);
 });
 
 test("setPreferComfy changes only broll shots without takes", async () => {

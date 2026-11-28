@@ -30,7 +30,7 @@ import { ensureProxy, toBlobUrl, openFull, revokeAll } from "./media.js";
 import { makeHiggsfieldRunner } from "./tools/higgsfield.js";
 import { makeBlenderRunner } from "./tools/blender.js";
 import { makeComfyRunner, i2vReady } from "./tools/comfyui.js";
-import { setupAnimate, findExports as findI2vExports, exportFolders } from "./i2vmap.js";
+import { setupAnimate, setupDrawing, mapT2i, findExports as findI2vExports, exportFolders } from "./i2vmap.js";
 import { makeStableAudioStarter, makeStableAudioRunner } from "./tools/stableaudio.js";
 import { makeComfyStarter } from "./tools/comfystart.js";
 import { autostart, toolsLine } from "./autostart.js";
@@ -369,6 +369,15 @@ const probeSetup = {
   async setupAnimate(path, opts = {}) {
     needRoot();
     const done = await setupAnimate(app.host, app.root, path, { prompt: opts.prompt });
+    await reloadSettings();
+    return done;
+  },
+  drawingPath: () => app.settings?.comfy?.t2i?.workflow ?? "",
+  drawingCandidates: async () => (app.root ? findI2vExports(app.host, await exportFolders(app.rawHost, app.root), mapT2i) : []),
+  // Drawing workflow: the same, into comfy.t2i.
+  async setupDrawing(path, opts = {}) {
+    needRoot();
+    const done = await setupDrawing(app.host, app.root, path, { prompt: opts.prompt });
     await reloadSettings();
     return done;
   },

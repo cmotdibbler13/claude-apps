@@ -88,11 +88,17 @@ test("prefer flag makes broll shots comfyui, others unchanged", async () => {
   assert.deepEqual(r.map((a) => a.tool), ["comfyui", "higgsfield", "blender"]);
 });
 
-test("without the flag broll stays higgsfield; comfyui from Claude is accepted only for broll", async () => {
+test("without the flag broll stays higgsfield; comfyui from Claude is accepted for broll and line art, not blender", async () => {
   const { h, store } = await mk([shot({ tool: "comfyui" })]);
   assert.equal((await buildShotList(h, store, input))[0].tool, "comfyui");
-  const bad = await mk([shot({ kind: "lineart", tool: "comfyui" })]);
+  const bad = await mk([shot({ kind: "blender", tool: "comfyui", sourceId: "a" })]);
   await assert.rejects(buildShotList(bad.h, bad.store, input), (e) => e.code === "invalid");
+});
+
+test("the shot list keeps comfyui line art", async () => {
+  const { h, store } = await mk([shot({ kind: "lineart", tool: "comfyui" })]);
+  const r = await buildShotList(h, store, input);
+  assert.deepEqual([r[0].kind, r[0].tool], ["lineart", "comfyui"]);
 });
 
 test("a plan with an animated shot is refused (animated versions come only from the button)", async () => {

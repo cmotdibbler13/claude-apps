@@ -84,6 +84,19 @@ test("voiceover and mix settings default, and merge from the file", async () => 
   assert.deepEqual([s.autocuePython, s.stemRemixerDir, s.endCardS, s.mixMusicDb, s.mixSfxDb], ["python", "C:\\Apps\\Stem Remixer", 14, -28, -18]);
 });
 
+test("comfy.t2i defaults its workflow and merges user nodes", async () => {
+  const host = new FakeHost();
+  const d = await loadSettings(host, ROOT);
+  assert.equal(d.comfy.t2i.workflow, ROOT + "\\ComfyUI workflows\\drawing_t2i.json");
+  assert.deepEqual(d.comfy.t2i.nodes, {});
+  await host.fs.mkdir(ROOT);
+  await host.fs.write(ROOT + "\\.studio-settings.json", JSON.stringify({ comfy: { t2i: { nodes: { prompt: ["6", "text"] }, width: 1344 } } }));
+  const s = await loadSettings(host, ROOT);
+  assert.deepEqual(s.comfy.t2i.nodes, { prompt: ["6", "text"] });
+  assert.equal(s.comfy.t2i.width, 1344);
+  assert.equal(s.comfy.t2i.workflow, ROOT + "\\ComfyUI workflows\\drawing_t2i.json");
+});
+
 test("comfy.i2v defaults its workflow and merges user nodes", async () => {
   const host = new FakeHost();
   host.dirs.add(ROOT);

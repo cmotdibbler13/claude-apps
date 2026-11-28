@@ -82,7 +82,7 @@ const validateShots = (cameraLines) => (list) => {
     if (!TOOLS.includes(s.tool)) throw new Error(`${at} has a bad tool`);
     if (!filled(s.prompt)) throw new Error(`${at} has no prompt`);
     if ((s.kind === "blender") !== (s.tool === "blender")) throw new Error(`${at} tool does not match kind`);
-    if (s.tool === "comfyui" && s.kind !== "broll") throw new Error(`${at} tool does not match kind`);
+    if (s.tool === "comfyui" && s.kind !== "broll" && s.kind !== "lineart") throw new Error(`${at} tool does not match kind`);
   });
   for (const s of list) {
     if (s.kind !== "blender") continue;
