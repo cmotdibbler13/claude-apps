@@ -2,7 +2,7 @@
 // that belong to one computer only (everything else in .studio-settings.json is shared).
 import { runProcess } from "./proc.js";
 import { join, isHomeRoot } from "./paths.js";
-import { copyAside, writeSafely } from "./libraryio.js";
+import { copyAsideOnceADay, writeSafely } from "./libraryio.js";
 import { DESKTOP_TOOLS } from "./labels.js";
 
 export const PER_COMPUTER = ["role", "autocueDir", "autocueRecordings", "autocuePython", "blenderPath", "stemRemixerDir", "ffmpegPath", "autostart", "laptopJobs"];
@@ -14,7 +14,7 @@ export const MSG_UNNAMED = "Studio couldn't read this computer's name, so it can
 
 const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
 
-async function echo(host, name) {
+export async function echo(host, name) {
   const r = await runProcess(host, "cmd", ["/c", `echo %${name}%`], { timeout: 10000 });
   const v = r.stdout.trim();
   if (r.code !== 0 || !v || v === `%${name}%`) throw new Error(`no ${name}`);
@@ -104,7 +104,6 @@ export function roleNeeded(raw, computer, root) {
   return !(isObj(e) && typeof e.role === "string" && e.role);
 }
 
-const pad = (n) => String(n).padStart(2, "0");
 
 export async function saveComputerSettings(host, root, computer, patch, { now = host.now?.() ?? Date.now() } = {}) {
   if (!computer || computer === UNNAMED) throw new Error(MSG_UNNAMED);
@@ -115,14 +114,7 @@ export async function saveComputerSettings(host, root, computer, patch, { now = 
   if (isObj(patch.comfy)) {
     for (const k of Object.keys(patch.comfy)) if (!COMFY_KEYS.includes(k)) throw new Error(`comfy.${k} is shared by every computer.`);
   }
-  const path = join(root, ".studio-settings.json");
-  let raw = {};
-  if (await host.fs.exists(path)) {
-    let v;
-    try { v = JSON.parse(await host.fs.read(path, "utf8")); } catch { throw new Error(`${path} can't be read, so Studio left it alone.`); }
-    if (!isObj(v)) throw new Error(`${path} isn't a settings file, so Studio left it alone.`);
-    raw = v;
-  }
+  const raw = await readSettingsFile(host, root);
   const computers = isObj(raw.computers) ? { ...raw.computers } : {};
   const old = isObj(computers[computer]) ? computers[computer] : {};
   const next = { ...old, ...patch };
@@ -130,12 +122,22 @@ export async function saveComputerSettings(host, root, computer, patch, { now = 
     if (isObj(patch[k])) next[k] = { ...(isObj(old[k]) ? old[k] : {}), ...patch[k] };
   }
   computers[computer] = next;
+  await writeSettings(host, root, { ...raw, computers }, now);
+}
 
-  const d = new Date(now);
-  const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const prefix = `.studio-settings_${day}-`.toLowerCase();
-  let copied = false;
-  try { copied = (await host.fs.list(root)).some((f) => f.name.toLowerCase().startsWith(prefix) && f.name.toLowerCase().endsWith(".json")); } catch { /* none */ }
-  if (!copied) await copyAside(host, path, now);
-  await writeSafely(host, path, JSON.stringify({ ...raw, computers }, null, 2) + "\n");
+// The settings file as stored ({} when there is none); an unreadable file throws, so nothing overwrites it.
+export async function readSettingsFile(host, root) {
+  const path = join(root, ".studio-settings.json");
+  if (!(await host.fs.exists(path))) return {};
+  let v;
+  try { v = JSON.parse(await host.fs.read(path, "utf8")); } catch { throw new Error(`${path} can't be read, so Studio left it alone.`); }
+  if (!isObj(v)) throw new Error(`${path} isn't a settings file, so Studio left it alone.`);
+  return v;
+}
+
+// Writes the whole settings file: a dated copy of the old one first (once a day), then .tmp and rename.
+export async function writeSettings(host, root, raw, now = host.now?.() ?? Date.now()) {
+  const path = join(root, ".studio-settings.json");
+  await copyAsideOnceADay(host, path, now);
+  await writeSafely(host, path, JSON.stringify(raw, null, 2) + "\n");
 }

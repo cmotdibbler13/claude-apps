@@ -30,6 +30,7 @@ import { ensureProxy, toBlobUrl, openFull, revokeAll } from "./media.js";
 import { makeHiggsfieldRunner } from "./tools/higgsfield.js";
 import { makeBlenderRunner } from "./tools/blender.js";
 import { makeComfyRunner, i2vReady } from "./tools/comfyui.js";
+import { setupAnimate, findExports as findI2vExports, exportFolders } from "./i2vmap.js";
 import { makeStableAudioStarter, makeStableAudioRunner } from "./tools/stableaudio.js";
 import { makeComfyStarter } from "./tools/comfystart.js";
 import { autostart, toolsLine } from "./autostart.js";
@@ -46,6 +47,10 @@ import { approvePart2, part2InFlight, alreadyText } from "./part2run.js";
 import { createFilm, currentDraft, part1Busy, writeScript, redoOne, editClip, editLists, restoreDraft, setPicks, approvePart1 } from "./part1run.js";
 import { filmFolders, takenPrefixes, briefsIn, addBrief } from "./part1setup.js";
 import { clipList } from "./part1script.js";
+import { openWebLink } from "./archivelinks.js";
+import { saveAsNames } from "./archive.js";
+import * as linksView from "./ui/links.js";
+import { loadItems, findPictures, usePicture, addPicture } from "./archiverun.js";
 import * as newFilmView from "./ui/newfilm.js";
 import { part1Model, listRows, listFromRows, LISTS } from "./ui/part1.js";
 import * as filmsView from "./ui/films.js";
@@ -68,7 +73,7 @@ const app = {
   root: null, jobs: null, films: [], view: "films",
   film: null, store: null, session: null, playing: null, retried: new Set(), goneJobs: new Map(), movedAside: null, stateError: null, bootError: null, openError: null,
   review: { making: false, listError: null, cardErrors: new Map(), pending: new Set(), estimating: new Set(), noteFor: null, draft: "", oc: {} },
-  starter: null, saBusy: false, peers: [], link: null,
+  linksError: null, linksTaken: null, starter: null, saBusy: false, peers: [], link: null,
   previews: new Map(),
   layout: (() => { try { return localStorage.getItem(LAYOUT_KEY) || "script"; } catch { return "script"; } })(),
 };
@@ -275,20 +280,50 @@ async function renderNow() {
       lineScript: r.lineScript ?? null, transcript: r.transcript ?? null, transcriptAt: r.transcript ? r.transcriptAt ?? null : undefined,
       onCamera: { estimates: estimatesView(), photosOk: !!r.oc.photosOk, ui: r.oc },
       part2Ui: part2UiNow(),
+      archiveUi: archiveUiNow(),
       role: app.settings?.role ?? "desktop", localTools: app.settings?.localTools ?? [],
     });
     r.paceSource = model.mix?.pacing?.source ?? null;
     // No voiceover player in the review now (a rejoin is running, or the mix is current): stop the old one, unseen.
     if (!model.mix?.pacing?.player && players.review.el) dropPlayer("review");
     paint("review", $("view-review"), model, reviewView, reviewActions);
+    loadThumbs(model.archive?.files ?? []);
     attachFollow();
     // A ‖ just opened: its menu takes the focus (Escape closes it).
     if (r.focusMenu) { r.focusMenu = false; document.querySelector("#view-review .pmenu .pop")?.focus(); }
     proposeOnce();
     loadTranscript();
     loadOnCamera();
+  } else if (app.view === "links") {
+    const film = linksView.linksFilm(app);
+    const archive = (film && app.store?.state?.archive) || { items: [] };
+    refreshLinksTaken(film, archive);
+    paint("links", $("view-links"), linksView.linksModel({ film, archive, saveAs: film ? saveAsNames(archive, film, { taken: app.linksTaken?.names ?? [] }) : new Map(), error: app.linksError ?? null }), linksView, linksActions);
   }
 }
+
+// File names already in the film's archive folder: the hand-over file avoids them, so Links must too.
+// Re-read when the film or its archive changes; until then the last answer is used.
+function refreshLinksTaken(film, archive) {
+  if (!film || !app.host?.fs?.list) return;
+  const key = `${film.dir}|${JSON.stringify(archive)}`;
+  if (app.linksTaken?.key === key) return;
+  const t = app.linksTaken = { key, names: app.linksTaken?.dir === film.dir ? app.linksTaken.names : [], dir: film.dir };
+  Promise.resolve(app.host.fs.list(join(film.dir, "archive"))).then((l) => l.map((f) => f.name), () => []).then((names) => {
+    if (app.linksTaken !== t) return;
+    const changed = JSON.stringify(names) !== JSON.stringify(t.names);
+    t.names = names;
+    if (changed) render();
+  });
+}
+
+const linksActions = {
+  open(url) {
+    app.linksError = null;
+    render();
+    openWebLink(app.host, url).catch((e) => { app.linksError = msg(e); render(); });
+  },
+};
 
 // "Choose presenter photos…" (Probe and On camera): copy them under the root, list them in .studio-settings.json,
 // then re-read the settings so every runner sees the new photos at once.
@@ -328,6 +363,15 @@ const probeSetup = {
   hasLaptop: () => app.peers.some((p) => p.role === "laptop"),
   laptopJobs: () => app.settings?.laptopJobs,
   toggleLaptopJobs: () => toggleLaptopJobs(),
+  animatePath: () => app.settings?.comfy?.i2v?.workflow ?? "",
+  animateCandidates: async () => (app.root ? findI2vExports(app.host, await exportFolders(app.rawHost, app.root)) : []),
+  // Animate workflow: map the exported workflow's boxes into comfy.i2v (shared), then re-read settings.
+  async setupAnimate(path, opts = {}) {
+    needRoot();
+    const done = await setupAnimate(app.host, app.root, path, { prompt: opts.prompt });
+    await reloadSettings();
+    return done;
+  },
   async save(patch) {
     needRoot();
     await saveComputerSettings(app.rawHost, app.root, await thisComputer(), patch);
@@ -468,12 +512,15 @@ async function openReview(dir) {
   app.openError = null;
   costs.reset(); // costs are asked again each time a review opens
   if (app.store !== store) {
+    app.linksError = null; app.linksTaken = null;
     resetReview();
     app.film = film;
     app.store = store;
   }
   showView("review");
   refreshI2v();
+  const p1 = part1Now();
+  if (!p1 || p1.approved) loadArchive();
   // One free check so the Stable Audio chip is right when Small SFX is already running or was stopped by hand.
   if (app.starter) Promise.resolve(app.starter.refresh(app.host)).catch(() => {}).then(() => render());
 }
@@ -1205,6 +1252,7 @@ async function approvePart1Now() {
   app.films = await scanFilms(app.host, app.root);
   app.film = app.films.find((f) => f.dir === dir) ?? app.film;
   r.lineScript = null; r.narration = null;
+  loadArchive();
   refreshNarration().finally(() => render());
 }
 
@@ -1266,8 +1314,77 @@ const part1Actions = {
   approve: p1(() => { approvePart1Now(); }),
 };
 
+// ---- Archive pictures (Part 2): this film's search results, thumbnails and the row states live in app.review.arch,
+// so they go when the review closes. One search or pick per item at a time; a failure shows in its row.
+const archUi = () => (app.review.arch ??= { results: new Map(), busy: new Set(), errors: new Map(), changing: new Set(), words: new Map(),
+  adding: { item: "", words: "", where: "" }, thumbUrls: new Map(), thumbLoading: new Set(), missing: new Set() });
+const archCtx = () => ({ host: app.host, store: app.store, film: { dir: app.film?.dir, title: app.film?.title ?? "" } });
+const archiveUiNow = () => {
+  const a = archUi();
+  return { results: a.results, busy: a.busy, errors: a.errors, ui: { thumbUrls: a.thumbUrls, changing: a.changing, words: a.words, adding: a.adding, saving: !!a.addingNow,
+    missing: a.missing, thumbDir: app.store ? join(app.store.dir, "studio", "tmp", "archive_thumbs") : null } };
+};
+
+// The archive list is read when a film's review opens; an error shows in the section, never blocks the review.
+async function loadArchive() {
+  const r = app.review, a = archUi();
+  if (!app.store) return;
+  a.errors.delete("load");
+  try { await loadItems(archCtx()); } catch (e) { console.error(e); if (app.review === r) a.errors.set("load", `Couldn't read the archive list: ${msg(e)}`); }
+  if (app.review === r) render();
+}
+
+// Preview URLs for the thumbnails and picked pictures, once each; the review re-renders as each arrives.
+function loadThumbs(files) {
+  const r = app.review, a = archUi();
+  for (const f of files) {
+    if (a.thumbUrls.has(f) || a.thumbLoading.has(f)) continue;
+    a.thumbLoading.add(f); // kept on a failure: no retry loop
+    // A failed thumbnail is marked missing: a chosen pick then falls back to its saved original (else a grey box).
+    toBlobUrl(app.host, f).then((url) => { if (app.review === r) { a.thumbUrls.set(f, url); render(); } },
+      (e) => { console.error(e); if (app.review === r) { a.missing.add(f); render(); } });
+  }
+}
+
+async function archRun(id, fn) {
+  const r = app.review, a = archUi();
+  if (a.busy.has(id) || !app.store) return;
+  a.busy.add(id); a.errors.delete(id);
+  render();
+  try { await fn(archCtx(), a); } catch (e) { console.error(e); if (app.review === r) a.errors.set(id, msg(e)); }
+  finally { a.busy.delete(id); if (app.review === r) render(); }
+}
+
+const archiveActions = {
+  // words: Jon's searches from the words box (Search again); none: the saved words, else Claude's.
+  find: (id, words) => archRun(id, async (c, a) => {
+    await findPictures(c, id, a.results, words?.length ? { words } : {});
+    a.words.delete(id);
+  }),
+  use(id, pageid) {
+    const res = archUi().results.get(id)?.find((x) => x.pageid === pageid);
+    if (res) archRun(id, async (c, a) => { await usePicture(c, id, res); a.changing.delete(id); });
+  },
+  change(id) { const a = archUi(); if (a.changing.has(id)) a.changing.delete(id); else a.changing.add(id); render(); },
+  editWords(id, text) { archUi().words.set(id, text); },
+  addField(k, v) { archUi().adding[k] = v; },
+  async add({ item, words, where }) {
+    const r = app.review, a = archUi();
+    a.errors.delete("add");
+    if (!item) { a.errors.set("add", "Say what the picture is."); render(); return; }
+    if (!app.store || a.addingNow) return;
+    a.addingNow = true;
+    render();
+    try { await addPicture(archCtx(), { item, words, where }); a.adding = { item: "", words: "", where: "" }; }
+    catch (e) { console.error(e); if (app.review === r) a.errors.set("add", msg(e)); }
+    finally { a.addingNow = false; if (app.review === r) render(); }
+  },
+  openThumb: (path) => { if (path) openFull(app.host, path).catch((e) => console.error(e)); },
+};
+
 const reviewActions = {
   part1: part1Actions,
+  archive: archiveActions,
   makeShotList: () => { makeShotList(); },
   approvePart2: () => { approvePart2Now(); },
   copyMessage: (text, box) => { copyMessage(text, box); },
