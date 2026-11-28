@@ -77,11 +77,18 @@ export function slug(item) {
   return s || "picture";
 }
 
-export async function freeName(host, dir, name, ext) {
-  let p = join(dir, `${name}${ext}`);
-  for (let n = 2; await host.fs.exists(p); n++) p = join(dir, `${name}_${n}${ext}`);
-  return p;
+// The first of name, name_2, name_3... not on disk and not in `taken` (file names, any case).
+export async function freeName(host, dir, name, ext, { taken = [] } = {}) {
+  const t = new Set(taken.map((n) => String(n).toLowerCase()));
+  const busy = async (file) => t.has(file.toLowerCase()) || host.fs.exists(join(dir, file));
+  let file = `${name}${ext}`;
+  for (let n = 2; await busy(file); n++) file = `${name}_${n}${ext}`;
+  return join(dir, file);
 }
+
+// File names the archive already claims: every pick's saved file and every recorded hand-over Save as.
+export const claimedNames = (archive) => (archive?.items ?? []).flatMap((i) => i.picks ?? [])
+  .flatMap((p) => [p.file ? baseName(p.file) : null, p.saveAs || null]).filter(Boolean);
 
 export const chosenPick = (it) => (it.picks ?? []).find((p) => p.n === it.chosen) ?? null;
 const extOf = (url) => (/\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(String(url ?? "").split("?")[0])?.[0] ?? ".jpg").toLowerCase();

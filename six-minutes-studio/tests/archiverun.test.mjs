@@ -345,3 +345,20 @@ test("M-T4: a legacy script that can't be read is logged, not swallowed", async 
   try { await loadItems(ctx); } finally { console.error = realErr; host.fs.read = realRead; }
   assert.ok(seen.some((s) => /locked/.test(s)), JSON.stringify(seen));
 });
+
+test("a download never takes a name recorded as another item's Save as", async () => {
+  const { ctx, store, host } = await setup({ archive: [{ item: "map", licence: "PD", credit: "" }] });
+  await loadItems(ctx);
+  curl(host, () => ({ status: 403, body: "" }));
+  await usePicture(ctx, "A1", await resultOf(1001));
+  assert.equal(store.state.archive.items[0].picks[0].saveAs, "map.jpg");
+  const b = await addPicture(ctx, { item: "Map" });
+  curl(host, () => ({}));
+  const got = await usePicture(ctx, b, await resultOf(1002));
+  assert.equal(got.file, `${ARCH}\\map_2.jpg`);
+  assert.equal(store.state.archive.items[0].picks[0].saveAs, "map.jpg");
+  assert.ok(txt(host, `${ARCH}\\images_to_download.md`).includes(`- Save as: ${ARCH}\\map.jpg`));
+  const credits = txt(host, `${ARCH}\\archive_credits.md`);
+  assert.ok(credits.includes("| map.jpg | map |"), credits);
+  assert.ok(credits.includes("| map_2.jpg | Map |"), credits);
+});

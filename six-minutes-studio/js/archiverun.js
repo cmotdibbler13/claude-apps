@@ -3,7 +3,7 @@
 // One try per request: a refusal is never retried; the item is handed over with its links instead.
 import { join } from "./paths.js";
 import { commonsSearch, curlGet } from "./commons.js";
-import { scriptItems, legacyItems, syncItems, addItem, slug, freeName, writeArchiveFiles, saveAsNames } from "./archive.js";
+import { scriptItems, legacyItems, syncItems, addItem, slug, freeName, writeArchiveFiles, saveAsNames, claimedNames } from "./archive.js";
 import { searchWords, clipsForWords } from "./archiveclaude.js";
 
 const MAX = 8;
@@ -126,7 +126,8 @@ export async function usePicture(ctx, id, result) {
   const { url, ext } = sourceOf(result);
   const dir = join(store.dir, "archive");
   await host.fs.mkdir(dir);
-  const target = await freeName(host, dir, slug(it.item), ext);
+  // Not on disk, and not a name another pick has saved or been told to be saved as.
+  const target = await freeName(host, dir, slug(it.item), ext, { taken: claimedNames(store.state.archive) });
   const { ok } = await download(host, url, target, T_DOWNLOAD);
   const file = ok ? target : null;
   let taken = [];
