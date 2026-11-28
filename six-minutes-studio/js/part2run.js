@@ -19,6 +19,8 @@ const lower = (s) => String(s ?? "").toLowerCase();
 const baseOf = (p) => String(p ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
 const filled = (v) => typeof v === "string" && v.trim() !== "";
 const chosenTake = (h) => (h?.takes ?? []).find((t) => t.n === h.chosen && t.status === "done" && t.file) ?? null;
+// A take that points at a clip already in Jon's library: it is never copied or listed again, its BR id is the libraryId.
+const isLibraryTake = (t) => t?.tool === "library" || filled(t?.libraryId);
 const doneTakes = (h) => (h?.takes ?? []).filter((t) => t.status === "done" && filled(t.file));
 const jobList = (jobs) => (Array.isArray(jobs) ? jobs : jobs?.list?.() ?? []);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -134,8 +136,8 @@ async function run(ctx, { onStep } = {}) {
     if (!a.approved || !LIBRARY_KINDS.has(a.kind) || onCameraConflict(a, state)) continue;
     const chosen = chosenTake(a);
     if (!chosen) throw new Error(`Missing file: ${(a.takes ?? []).find((t) => t.n === a.chosen)?.file || `${a.id} chosen take`}`);
-    const others = doneTakes(a).filter((t) => t.n !== chosen.n);
-    lib.push({ a, chosen, others });
+    const others = doneTakes(a).filter((t) => t.n !== chosen.n && !isLibraryTake(t));
+    lib.push({ a, chosen, others, libId: isLibraryTake(chosen) ? chosen.libraryId ?? null : undefined });
   }
   const sources = lib.flatMap(({ a, chosen, others }) => [chosen, ...others].map((t) => ({ group: "B-roll library", label: `${a.id} take ${t.n}`, path: t.file })));
   const check = handoverFacts({ state, dir, root, lineScript, part1: null, jobs, brIds: new Map(), settings, transcript: null });
@@ -165,7 +167,8 @@ async function run(ctx, { onStep } = {}) {
   // Library shots, probed; the takes he didn't choose get a rejected row.
   const byFile = new Map();
   const shots = [];
-  for (const { a, chosen, others } of lib) {
+  for (const { a, chosen, others, libId } of lib) {
+    if (libId !== undefined) continue;
     const probe = await probeClip(host, chosen.file);
     const aspect = probe.width >= probe.height ? "16:9" : "9:16";
     const o = [];
@@ -218,7 +221,8 @@ async function run(ctx, { onStep } = {}) {
 
   // BR ids beside the shots: the entry holding each chosen take, new or from an earlier run.
   const brIds = new Map();
-  for (const { a, chosen } of lib) {
+  for (const { a, chosen, libId } of lib) {
+    if (libId !== undefined) { if (libId) brIds.set(a.id, libId); continue; }
     const r = relTo(root, chosen.file) ?? chosen.file;
     const e = all.find((x) => x && x.status !== "rejected" && lower(x.source_path) === lower(r));
     if (e) brIds.set(a.id, e.id);

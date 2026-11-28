@@ -125,7 +125,8 @@ export function handoverFacts({ state, dir, root, lineScript, part1, jobs, brIds
     const bits = [br ? `${a.id} (${br})` : a.id, a.line ? `line ${a.line}` : null, a.kind, a.tool].filter(Boolean);
     need("B-roll and art", bits.join(", "), t?.file, `${a.id} chosen take`);
     {
-      if (a.tool === "higgsfield") ids.push({ label: `${a.id} take ${t.n}`, value: hfJobIdFor(t, jobs) ?? NOT_RECORDED });
+      if (t.tool === "library") ids.push({ label: `${a.id} take ${t.n}`, value: `from the B-roll library, ${t.libraryId ?? NOT_RECORDED}` });
+      else if (a.tool === "higgsfield") ids.push({ label: `${a.id} take ${t.n}`, value: hfJobIdFor(t, jobs) ?? NOT_RECORDED });
       else ids.push({ label: `${a.id} take ${t.n}`, value: localText(a, t, jobs) });
     }
   }

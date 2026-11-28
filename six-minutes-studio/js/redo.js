@@ -386,6 +386,7 @@ export async function useLibraryClip(ctx, assetId, match) {
   const { store, host } = ctx;
   const a = find(store.state, assetId);
   if (!a) throw new Error(`Unknown shot ${assetId}`);
+  if (!["broll", "lineart", "animated", "blender"].includes(a.kind)) throw new Error(`${assetId} isn't a picture, so it can't use a library clip.`);
   if (!match?.id || !filled(match.file)) throw new Error("No library clip to use.");
   if (busy(a) || starting(store, assetId)) throw new Error(`${assetId} already has a take in progress.`);
   let take;

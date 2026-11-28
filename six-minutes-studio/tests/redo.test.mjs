@@ -632,3 +632,8 @@ test("library clip take refuses while a take is starting and clears Jon's approv
   assert.equal(t.tool, "library");
   assert.equal(store.state.assets[0].approved, false);
 });
+
+test("library clip is refused for anything that is not a picture", async () => {
+  const { ctx } = await setup([hf({ kind: "presenter" })], idle);
+  await assert.rejects(useLibraryClip(ctx, "HF-01", { id: "BR-1", file: "S:\\lib\\a.mp4" }), /isn't a picture/);
+});
