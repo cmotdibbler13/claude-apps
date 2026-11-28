@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeHost } from "./fake-host.mjs";
 import { openFilm } from "../js/store.js";
-import { buildShotList, orderByScript, deriveWaiting } from "../js/shots.js";
+import { buildShotList, orderByScript, deriveWaiting, addShotForLine } from "../js/shots.js";
 import { ClaudeError } from "../js/claude.js";
 
 const DIR = "S:\\Youtube video ideas\\Film A";
@@ -178,4 +178,35 @@ test("deriveWaiting: clips alone are no shot list; an out-of-step clip counts on
   const hf = { id: "HF-01", kind: "broll", line: "Other line entirely.", takes: [], chosen: 0, approved: true };
   const out = tc({ takes: [{ n: 1, status: "done" }], chosen: 1, voiceoverChanged: true });
   assert.equal(deriveWaiting([hf, out]), "1 clip out of step");
+});
+
+test("a shot for a dropped line takes the next free id after removed ones", async () => {
+  const { h, store } = await mk({ id: "x", kind: "broll", line: "Dropped line.", lineIndex: 4, desc: "A quiet harbour.", tool: "higgsfield", prompt: "harbour at dusk" });
+  await store.update((d) => {
+    d.assets = [{ id: "HF-01", kind: "broll", line: "a", lineIndex: 0, takes: [], chosen: 0, approved: false }];
+    d.removed = [{ id: "HF-03", kind: "broll" }];
+  });
+  let seen;
+  h.claudeScript((m, req) => { seen = req; return [{ id: "x", kind: "broll", line: "Dropped line.", lineIndex: 4, desc: "A quiet harbour.", tool: "higgsfield", prompt: "harbour at dusk" }]; });
+  const a = await addShotForLine(h, store, { lineId: "L5", line: "Dropped line.", lineIndex: 4, scriptText: "s" });
+  assert.deepEqual(a, {
+    id: "HF-04", kind: "broll", line: "Dropped line.", lineIndex: 4, desc: "A quiet harbour.", tool: "higgsfield",
+    draftPrompt: "harbour at dusk", takes: [], chosen: 0, approved: false, lineId: "L5",
+  });
+  assert.deepEqual(store.state.assets.at(-1), a);
+  assert.ok(JSON.stringify(seen).includes("Dropped line."));
+  assert.equal(store.state.waiting, deriveWaiting(store.state.assets));
+});
+
+test("a shot for a dropped line uses ComfyUI for b-roll when preferred, and refuses blender or other lines", async () => {
+  const mkShot = (o) => ({ id: "x", kind: "broll", line: "Dropped line.", lineIndex: 4, desc: "d", tool: "higgsfield", prompt: "p", ...o });
+  const { h, store } = await mk([]);
+  await store.update((d) => { d.prefs = { preferComfy: true }; });
+  h.claudeScript(() => [mkShot({})]);
+  const a = await addShotForLine(h, store, { lineId: "L5", line: "Dropped line.", lineIndex: 4, scriptText: "s" });
+  assert.equal(a.tool, "comfyui");
+  h.claudeScript(() => [mkShot({ kind: "blender", tool: "blender", sourceId: "x" })]);
+  await assert.rejects(addShotForLine(h, store, { lineId: "L5", line: "Dropped line.", lineIndex: 4, scriptText: "s" }), (e) => e.code === "invalid");
+  h.claudeScript(() => [mkShot({}), mkShot({ id: "y" })]);
+  await assert.rejects(addShotForLine(h, store, { lineId: "L5", line: "Dropped line.", lineIndex: 4, scriptText: "s" }), (e) => e.code === "invalid");
 });

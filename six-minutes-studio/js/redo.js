@@ -1,7 +1,7 @@
 // Takes: start a first take or a redo with a note, mirror job progress onto takes, approvals.
 import { askJson } from "./claude.js";
 import { join, filmKey } from "./paths.js";
-import { deriveWaiting, onCameraConflict } from "./shots.js";
+import { deriveWaiting, onCameraConflict, nextHfId } from "./shots.js";
 import { clipLock, clipPrompt, clipSeconds, lineLengthS, checkClipAudio } from "./presenter.js";
 import { mixHolders, mixJobDone, syncMixHolder, MIX_IDS, runLabel } from "./mixplan.js";
 
@@ -31,12 +31,6 @@ export function canStart(asset, assets, state, transcript, transcriptAt) {
 export const hasDerived = (assets, lineartId, kind) => assets.some((a) => a.kind === kind && a.sourceId === lineartId);
 export const has3d = (assets, lineartId) => hasDerived(assets, lineartId, "blender");
 
-// The next free HF number counts removed assets too, so a re-made version never reuses an id.
-const nextId = (d) => {
-  const top = [...d.assets, ...(d.removed ?? [])].reduce((m, a) => Math.max(m, Number(/^HF-(\d+)$/.exec(a.id)?.[1] ?? 0)), 0);
-  return `HF-${String(top + 1).padStart(2, "0")}`;
-};
-
 // Add a derived shot that uses a line drawing as its source. It sits beside the source (same line)
 // and stays locked until the source is approved. One live version of each kind per drawing.
 async function addDerived(ctx, lineartId, kind, label, make) {
@@ -49,7 +43,7 @@ async function addDerived(ctx, lineartId, kind, label, make) {
   let id;
   await save(store, (d) => {
     if (hasDerived(d.assets, lineartId, kind)) throw refuse();
-    id = nextId(d);
+    id = nextHfId(d);
     const desc = src.desc ? src.desc[0].toLowerCase() + src.desc.slice(1) : lineartId;
     d.assets.push({
       id, kind, tool: kind === "animated" ? "comfyui" : "blender", sourceId: lineartId, line: src.line, lineIndex: src.lineIndex,

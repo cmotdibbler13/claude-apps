@@ -120,3 +120,37 @@ export async function buildShotList(host, store, { scriptText, handoverText, cam
   await store.log(`Shot list made: ${assets.length} shots`);
   return assets;
 }
+
+// The next free HF number counts removed assets too, so a re-made version never reuses an id.
+export const nextHfId = (d) => {
+  const top = [...d.assets, ...(d.removed ?? [])].reduce((m, a) => Math.max(m, Number(/^HF-(\d+)$/.exec(a.id)?.[1] ?? 0)), 0);
+  return `HF-${String(top + 1).padStart(2, "0")}`;
+};
+
+// One b-roll or line-art shot for one line Jon dropped from the camera lines.
+export async function addShotForLine(host, store, { lineId, line, lineIndex, scriptText }) {
+  const check = validateShots([]);
+  const [s] = await askJson(host, {
+    instructions: `${SHOT_INSTRUCTIONS}\nNow plan exactly one shot, for the single line given as "line" and no other. Its kind is "broll" or "lineart", never "blender".`,
+    data: { script: scriptText, line, lineIndex },
+    tier: "default",
+    validate: (list) => {
+      check(list);
+      if (list.length !== 1) throw new Error("expected exactly one shot");
+      if (list[0].kind === "blender") throw new Error("the shot must be broll or lineart");
+      if (!sameLine(list[0].line, line)) throw new Error("the shot is not for the given line");
+    },
+  });
+  const comfy = !!store.state.prefs?.preferComfy;
+  let asset;
+  await store.update((d) => {
+    asset = {
+      id: nextHfId(d), kind: s.kind, line, lineIndex, desc: s.desc,
+      tool: comfy && s.kind === "broll" ? "comfyui" : s.tool, draftPrompt: s.prompt, takes: [], chosen: 0, approved: false, lineId,
+    };
+    d.assets = [...d.assets, asset];
+    d.waiting = deriveWaiting(d.assets);
+  });
+  await store.log(`${asset.id} added for a dropped line`);
+  return asset;
+}
