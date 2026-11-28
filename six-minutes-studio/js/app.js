@@ -332,9 +332,9 @@ const probeSetup = {
   animatePath: () => app.settings?.comfy?.i2v?.workflow ?? "",
   animateCandidates: async () => (app.root ? findI2vExports(app.host, await exportFolders(app.rawHost, app.root)) : []),
   // Animate workflow: map the exported workflow's boxes into comfy.i2v (shared), then re-read settings.
-  async setupAnimate(path) {
+  async setupAnimate(path, opts = {}) {
     needRoot();
-    const done = await setupAnimate(app.host, app.root, path);
+    const done = await setupAnimate(app.host, app.root, path, { prompt: opts.prompt });
     await reloadSettings();
     return done;
   },

@@ -329,18 +329,31 @@ export async function animatePanel(setup, rerun) {
   const msg = h("span", { class: "detail" });
   const path = h("input", { type: "text", class: "fixpath", "aria-label": "Workflow file" });
   path.value = setup.animatePath?.() ?? "";
-  const run = async () => {
+  const picks = h("div", { class: "fixpicks" });
+  const run = async (opts) => {
     const p = cleanPath(path.value);
     if (!p) { say(msg, "Type where the exported workflow is."); return; }
     go.disabled = true;
+    picks.replaceChildren();
     say(msg, "Reading the workflow\u2026");
     let done;
-    try { done = await setup.setupAnimate(p); }
-    catch (e) { say(msg, String(e?.message ?? e)); go.disabled = false; return; }
+    try { done = opts ? await setup.setupAnimate(p, opts) : await setup.setupAnimate(p); }
+    catch (e) {
+      say(msg, String(e?.message ?? e));
+      go.disabled = false;
+      // Studio couldn't tell which box holds the prompt: Jon picks it by its text.
+      if (Array.isArray(e?.choices)) {
+        picks.replaceChildren(...e.choices.map((c) => {
+          const t = String(c.text).replace(/\s+/g, " ").trim();
+          return btn(`${t.length > 90 ? t.slice(0, 89) + "\u2026" : t} (box ${c.ref[0]})`, () => run({ prompt: c.ref }), { ghost: true, cls: "fixpick" });
+        }));
+      }
+      return;
+    }
     say(msg, `${done} Checking again\u2026`);
     await rerun();
   };
-  const go = btn("Set it up", run);
+  const go = btn("Set it up", () => run());
   let found = [];
   try { found = (await setup.animateCandidates?.()) ?? []; } catch { /* none found */ }
   return h("div", { class: "fixpanel" },
@@ -348,7 +361,8 @@ export async function animatePanel(setup, rerun) {
     found.length ? h("div", { class: "fixpicks" }, found.map((p) => btn(p, () => { path.value = p; return run(); }, { ghost: true, cls: "fixpick" })))
       : h("span", { class: "detail", text: "Studio didn't find an export in Downloads or ComfyUI workflows. Type where it is:" }),
     h("div", { class: "fixtype" }, path, go),
-    msg);
+    msg,
+    picks);
 }
 
 function fixRow(host, r, ctx) {

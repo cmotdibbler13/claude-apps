@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeHost } from "./fake-host.mjs";
-import { mapI2v, setupAnimate, findExports, MSG_UI_FORMAT } from "../js/i2vmap.js";
+import { mapI2v, setupAnimate, findExports, MSG_UI_FORMAT, MSG_WHICH_PROMPT } from "../js/i2vmap.js";
 import { loadSettings } from "../js/settings.js";
 import { i2vReady } from "../js/tools/comfyui.js";
 
@@ -49,7 +49,8 @@ test("mapI2v: says what it couldn't find", () => {
   const noImage = ltx(); delete noImage["78"];
   assert.throws(() => mapI2v(noImage), /no Load Image box/);
   const twoPos = ltx(); twoPos["9"] = { class_type: "CLIPTextEncode", inputs: { text: "b" } }; twoPos["70"] = { class_type: "X", inputs: { positive: ["9", 0] } };
-  assert.throws(() => mapI2v(twoPos), /which prompt/);
+  assert.throws(() => mapI2v(twoPos), (e) => e.message === MSG_WHICH_PROMPT && e.choices.map((c) => c.ref[0]).sort().join() === "6,9");
+  assert.equal(mapI2v(twoPos, { prompt: ["9", "text"] }).nodes.prompt.join(), "9,text");
   const noSave = ltx(); delete noSave["41"];
   assert.throws(() => mapI2v(noSave), /no box that saves the video/);
   const twoImages = ltx(); twoImages["79"] = { class_type: "LoadImage", inputs: { image: "b.png" } };
@@ -125,4 +126,43 @@ test("mapI2v: a prompt typed into a \"prompt\" box (no text encoder takes typed 
     "20": { class_type: "SaveVideo", inputs: { filename_prefix: "video/ComfyUI", video: ["45:9", 0] } },
   };
   assert.deepEqual(mapI2v(wf).nodes, { image: ["10", "image"], prompt: ["45:3", "prompt"], output: ["20", "filename_prefix"] });
+});
+
+// LTX-2.5's template keeps its parts in a group box: Export (API) flattens it, and the typed prompt sits in
+// a text primitive ("value") wired through a prompt enhancer and an encoder before it reaches "positive".
+const grouped = () => ({
+  "75": { class_type: "LoadImage", inputs: { image: "HF-02_t1.png" } },
+  "92": { class_type: "ResolutionSelector", inputs: { aspect_ratio: "16:9 (Widescreen)", megapixels: 2.1, multiple: 32 } },
+  "90:11": { class_type: "PrimitiveStringMultiline", inputs: { value: "Use the provided start image as the first frame. rotate the image about its centre" } },
+  "90:12": { class_type: "TextGenerateLTX2Prompt", inputs: { prompt: ["90:11", 0], enhance: false, model: ["90:5", 0] } },
+  "90:5": { class_type: "CLIPLoader", inputs: { clip_name: "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", type: "ltxv" } },
+  "90:13": { class_type: "CLIPTextEncode", inputs: { text: ["90:12", 0], clip: ["90:5", 0] } },
+  "90:14": { class_type: "CLIPTextEncode", inputs: { text: "pc game, console game, video game, cartoon, childish, ugly", clip: ["90:5", 0] } },
+  "90:20": { class_type: "LTXVConditioning", inputs: { positive: ["90:13", 0], negative: ["90:14", 0], frame_rate: 24 } },
+  "90:21": { class_type: "EmptyLTXVLatentVideo", inputs: { width: ["92", 0], height: ["92", 1], length: 193, batch_size: 1 } },
+  "90:22": { class_type: "RandomNoise", inputs: { noise_seed: 594589108 } },
+  "90:30": { class_type: "CFGGuider", inputs: { positive: ["90:20", 0], negative: ["90:20", 1], cfg: 1 } },
+  "88": { class_type: "SaveVideo", inputs: { filename_prefix: "video/LTX_2.5", format: "auto", codec: "auto", video: ["90:40", 0] } },
+});
+
+test("mapI2v: a template in a group box: the prompt is found through the boxes it passes on its way to positive", () => {
+  const r = mapI2v(grouped());
+  assert.deepEqual(r.nodes.prompt, ["90:11", "value"]);
+  assert.deepEqual(r.nodes.image, ["75", "image"]);
+  assert.deepEqual(r.nodes.output, ["88", "filename_prefix"]);
+  assert.deepEqual(r.nodes.seed, ["90:22", "noise_seed"]);
+  assert.equal(r.nodes.length, undefined, "with size left to the template, its length (Jon's 8 seconds) is left too");
+  assert.deepEqual(r.nodes.fps, ["90:20", "frame_rate"]);
+  assert.equal(r.nodes.width, undefined, "width and height come from the Resolution Selector, so they're left as set there");
+});
+
+test("setupAnimate: Jon's pick of prompt box is saved", async () => {
+  const host = new FakeHost();
+  await host.fs.mkdir(R + "\\ComfyUI workflows");
+  const wf = grouped(); wf["90:11"].inputs.value = ["90:97", 0]; wf["90:99"] = { class_type: "Note", inputs: { text: "rotate it slowly" } }; wf["90:98"] = { class_type: "Note", inputs: { text: "another note here" } };
+  await host.fs.write(WF, JSON.stringify(wf));
+  await assert.rejects(setupAnimate(host, R, WF), (e) => !!e.choices);
+  await setupAnimate(host, R, WF, { prompt: ["90:99", "text"] });
+  const raw = JSON.parse(await host.fs.read(R + "\\.studio-settings.json", "utf8"));
+  assert.deepEqual(raw.comfy.i2v.nodes.prompt, ["90:99", "text"]);
 });

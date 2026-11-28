@@ -812,3 +812,22 @@ test("Animate workflow: an export found in Downloads is offered as a button that
   await press(byText(panel, "C:\\Users\\Jon\\Downloads\\LTX i2v.json"));
   assert.deepEqual(calls, ["C:\\Users\\Jon\\Downloads\\LTX i2v.json"]);
 }));
+
+test("Animate workflow: when Studio can't tell the prompt box, Jon picks it by its text", () => withDom(async () => {
+  const calls = [];
+  let reran = 0;
+  const setup = { animatePath: () => "S:\\x\\animate_i2v.json", animateCandidates: async () => [],
+    setupAnimate: async (p, opts) => {
+      calls.push(opts ?? null);
+      if (!opts) throw Object.assign(new Error("Studio can't tell which box holds the prompt."), { choices: [{ ref: ["90:11", "value"], text: "rotate the pylon\nslowly" }, { ref: ["7", "text"], text: "a note" }] });
+      return "Set up.";
+    } };
+  const panel = await animatePanel(setup, async () => { reran++; });
+  await press(byText(panel, "Set it up"));
+  assert.equal(reran, 0);
+  const pick = byText(panel, "rotate the pylon slowly (box 90:11)");
+  assert.ok(pick, "the prompt choices are offered");
+  await press(pick);
+  assert.deepEqual(calls, [null, { prompt: ["90:11", "value"] }]);
+  assert.equal(reran, 1);
+}));
