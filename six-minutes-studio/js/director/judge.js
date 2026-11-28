@@ -55,7 +55,7 @@ function checkPick(out, ns, { goodEnough }) {
 
 async function maxImages(host) {
   try {
-    const m = Number((await host.claude.limits())?.images?.max);
+    const m = Number(((i) => i?.maxCount ?? i?.max)((await host.claude.limits())?.images));
     return Number.isFinite(m) && m >= 1 ? Math.floor(m) : DEFAULT_MAX_IMAGES;
   } catch {
     return DEFAULT_MAX_IMAGES;

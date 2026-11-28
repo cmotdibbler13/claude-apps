@@ -9,7 +9,7 @@ const png = new Uint8Array([137, 80, 78, 71]);
 
 function setup({ images = true, answer } = {}) {
   const host = new FakeHost();
-  host.limitsScript(() => (images ? { images: { max: 6 } } : {}));
+  host.limitsScript(() => (images ? { images: { maxCount: 6 } } : {}));
   const procs = [], asks = [];
   host.fs.mkdir(DIR);
   host.spawnScript(async (cmd, args, opts, p) => {
@@ -124,7 +124,7 @@ test("score pick must be one of the takes", async () => {
 test("stills per take follow the image limit", async () => {
   const four = [1, 2, 3, 4].map((n) => ({ n, tool: "comfy", file: DIR + `\\T${n}.mp4`, lengthS: 10 }));
   const t = setup({ answer: () => ({ pick: 4, runnerUp: 3, reason: "ok", goodEnough: true }) });
-  t.host.limitsScript(() => ({ images: { max: 6 } }));
+  t.host.limitsScript(() => ({ images: { maxCount: 6 } }));
   for (const x of four) await t.host.fs.write(x.file, "v");
   await pickTake(t.host, { asset, takes: four, dir: DIR });
   assert.equal(t.asks[0].opts.images.length, 4); // 1 still each, the middle one
@@ -134,7 +134,7 @@ test("stills per take follow the image limit", async () => {
 test("more takes than the limit: only the newest are compared", async () => {
   const four = [1, 2, 3, 4].map((n) => ({ n, tool: "comfy", file: DIR + `\\T${n}.png`, lengthS: 0 }));
   const t = setup({ answer: () => ({ pick: 3, runnerUp: 4, reason: "ok", goodEnough: true }) });
-  t.host.limitsScript(() => ({ images: { max: 2 } }));
+  t.host.limitsScript(() => ({ images: { maxCount: 2 } }));
   for (const x of four) await t.host.fs.write(x.file, png);
   await pickTake(t.host, { asset, takes: four, dir: DIR });
   assert.equal(t.asks[0].opts.images.length, 2);
