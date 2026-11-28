@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeHost } from "./fake-host.mjs";
-import { makeHiggsfieldRunner, higgsfieldRunner } from "../js/tools/higgsfield.js";
+import { makeHiggsfieldRunner, higgsfieldRunner, shotParams } from "../js/tools/higgsfield.js";
 
 const ROOT = "S:\\Youtube video ideas\\Film A";
 const MEDIA = ROOT + "\\studio\\media";
@@ -384,4 +384,13 @@ test("b-roll and line art results carry hfId, including on resume", async () => 
     const r2 = await s2.runner.resume(job(kind, { jobRef: UUID }), s2.ctx);
     assert.deepEqual(r2.meta, { hfId: UUID }, kind + " resume");
   }
+});
+
+test("shotParams matches what start sends", async () => {
+  const a = setup({ mcp: (tool) => (tool === "generate_video" ? { id: UUID } : done()) });
+  await a.runner.start(job("broll"), a.ctx);
+  assert.deepEqual(a.calls[0].i, { params: shotParams(settings, "broll", "a dark harbour") });
+  const b = setup({ mcp: (tool) => (tool === "generate_image" ? { jobs: [{ id: UUID }] } : done("https://cdn.example.com/a.png")) });
+  await b.runner.start(job("lineart"), b.ctx);
+  assert.deepEqual(b.calls[0].i, { params: shotParams(settings, "lineart", "a dark harbour") });
 });

@@ -99,7 +99,7 @@ function paid(c, move, cost) {
 const PICTURE_KINDS = new Set(["broll", "lineart", "animated", "blender"]);
 const COMFY_FLAG = { broll: "broll", lineart: "t2i", animated: "i2v" };
 const liveAssets = (state) => (state.assets ?? []).filter((a) => !a.removedAt);
-const pictures = (state) => orderByScript(liveAssets(state).filter((a) => PICTURE_KINDS.has(a.kind) && !onCameraConflict(a, state)));
+export const pictures = (state) => orderByScript(liveAssets(state).filter((a) => PICTURE_KINDS.has(a.kind) && !onCameraConflict(a, state)));
 const clips = (state) => orderByScript(liveAssets(state).filter((a) => a.kind === "presenter"));
 const hasClips = (state) => clips(state).length > 0;
 
