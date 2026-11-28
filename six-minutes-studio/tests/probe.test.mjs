@@ -787,7 +787,7 @@ test("Animate workflow: Set it up reads the path (quotes dropped), says what it 
   let reran = 0, fail = null;
   const setup = { animatePath: () => "S:\\Youtube video ideas\\ComfyUI workflows\\animate_i2v.json",
     setupAnimate: async (p) => { calls.push(p); if (fail) throw new Error(fail); return "Set up. Found picture: box 78."; } };
-  const panel = animatePanel(setup, async () => { reran++; });
+  const panel = await animatePanel(setup, async () => { reran++; });
   const field = all(panel, (x) => x.tag === "input")[0];
   assert.equal(field.value, "S:\\Youtube video ideas\\ComfyUI workflows\\animate_i2v.json");
   field.value = '"D:\\exports\\i2v.json"';
@@ -796,10 +796,19 @@ test("Animate workflow: Set it up reads the path (quotes dropped), says what it 
   assert.equal(reran, 1);
   assert.match(textOf(panel), /Found picture: box 78/);
   fail = "The workflow has no Load Image box.";
-  const p2 = animatePanel(setup, async () => { reran++; });
+  const p2 = await animatePanel(setup, async () => { reran++; });
   const go = byText(p2, "Set it up");
   await press(go);
   assert.equal(reran, 1, "a failure doesn't re-run Probe");
   assert.match(textOf(p2), /no Load Image box/);
   assert.equal(go.disabled, false);
+}));
+
+test("Animate workflow: an export found in Downloads is offered as a button that sets it up", () => withDom(async () => {
+  const calls = [];
+  const setup = { animatePath: () => "S:\\x\\animate_i2v.json", animateCandidates: async () => ["C:\\Users\\Jon\\Downloads\\LTX i2v.json"],
+    setupAnimate: async (p) => { calls.push(p); return "Set up."; } };
+  const panel = await animatePanel(setup, async () => {});
+  await press(byText(panel, "C:\\Users\\Jon\\Downloads\\LTX i2v.json"));
+  assert.deepEqual(calls, ["C:\\Users\\Jon\\Downloads\\LTX i2v.json"]);
 }));

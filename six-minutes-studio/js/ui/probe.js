@@ -325,11 +325,11 @@ async function installPanel(host, app, python, install, rerun) {
 }
 
 // Animate workflow: the file exported from ComfyUI (Workflow > Export (API)); Studio maps its boxes and saves that.
-export function animatePanel(setup, rerun) {
+export async function animatePanel(setup, rerun) {
   const msg = h("span", { class: "detail" });
   const path = h("input", { type: "text", class: "fixpath", "aria-label": "Workflow file" });
   path.value = setup.animatePath?.() ?? "";
-  const go = btn("Set it up", async () => {
+  const run = async () => {
     const p = cleanPath(path.value);
     if (!p) { say(msg, "Type where the exported workflow is."); return; }
     go.disabled = true;
@@ -339,9 +339,14 @@ export function animatePanel(setup, rerun) {
     catch (e) { say(msg, String(e?.message ?? e)); go.disabled = false; return; }
     say(msg, `${done} Checking again\u2026`);
     await rerun();
-  });
+  };
+  const go = btn("Set it up", run);
+  let found = [];
+  try { found = (await setup.animateCandidates?.()) ?? []; } catch { /* none found */ }
   return h("div", { class: "fixpanel" },
-    h("span", { class: "detail", text: "In ComfyUI open an image-to-video (i2v) template, run it once, then Workflow \u2192 Export (API) and save it here:" }),
+    h("span", { class: "detail", text: "In ComfyUI open an image-to-video (i2v) template, run it once, then Workflow \u2192 Export (API). ComfyUI saves it in Downloads." }),
+    found.length ? h("div", { class: "fixpicks" }, found.map((p) => btn(p, () => { path.value = p; return run(); }, { ghost: true, cls: "fixpick" })))
+      : h("span", { class: "detail", text: "Studio didn't find an export in Downloads or ComfyUI workflows. Type where it is:" }),
     h("div", { class: "fixtype" }, path, go),
     msg);
 }

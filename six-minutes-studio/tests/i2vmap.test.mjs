@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeHost } from "./fake-host.mjs";
-import { mapI2v, setupAnimate, MSG_UI_FORMAT } from "../js/i2vmap.js";
+import { mapI2v, setupAnimate, findExports, MSG_UI_FORMAT } from "../js/i2vmap.js";
 import { loadSettings } from "../js/settings.js";
 import { i2vReady } from "../js/tools/comfyui.js";
 
@@ -99,4 +99,30 @@ test("setupAnimate: an unreadable export leaves the settings file alone", async 
   await host.fs.write(WF, "not json");
   await assert.rejects(setupAnimate(host, R, WF), /isn't a ComfyUI workflow/);
   assert.equal(await host.fs.read(R + "\\.studio-settings.json", "utf8"), "{}");
+});
+
+test("findExports: only image-to-video API exports, newest first, from each folder that exists", async () => {
+  const host = new FakeHost();
+  const D = "C:\\Users\\Jon\\Downloads";
+  await host.fs.mkdir(D);
+  await host.fs.write(D + "\\old i2v.json", JSON.stringify(ltx()));
+  host.t += 1000;
+  await host.fs.write(D + "\\new i2v.json", JSON.stringify(ltx()));
+  await host.fs.write(D + "\\ui save.json", JSON.stringify({ nodes: [], links: [] }));
+  await host.fs.write(D + "\\t2v.json", JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "x" } } }));
+  await host.fs.write(D + "\\notes.txt", "x");
+  const st = host.fs.stat;
+  host.fs.stat = async (p) => ({ ...(await st(p)), mtimeMs: /new/.test(p) ? 2 : 1 });
+  assert.deepEqual(await findExports(host, [D, "Z:\\missing"]), [D + "\\new i2v.json", D + "\\old i2v.json"]);
+});
+
+test("mapI2v: a prompt typed into a \"prompt\" box (no text encoder takes typed text) is used; subgraph ids are kept", () => {
+  const wf = {
+    "10": { class_type: "LoadImage", inputs: { image: "a.png" } },
+    "45:3": { class_type: "LTXVPromptEnhancer", inputs: { prompt: "rotate it", enhance: false } },
+    "45:4": { class_type: "CLIPTextEncode", inputs: { text: ["45:3", 0], clip: ["45:1", 0] } },
+    "45:9": { class_type: "Guider", inputs: { positive: ["45:4", 0] } },
+    "20": { class_type: "SaveVideo", inputs: { filename_prefix: "video/ComfyUI", video: ["45:9", 0] } },
+  };
+  assert.deepEqual(mapI2v(wf).nodes, { image: ["10", "image"], prompt: ["45:3", "prompt"], output: ["20", "filename_prefix"] });
 });

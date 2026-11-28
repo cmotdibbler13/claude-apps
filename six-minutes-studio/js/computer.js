@@ -14,7 +14,7 @@ export const MSG_UNNAMED = "Studio couldn't read this computer's name, so it can
 
 const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
 
-async function echo(host, name) {
+export async function echo(host, name) {
   const r = await runProcess(host, "cmd", ["/c", `echo %${name}%`], { timeout: 10000 });
   const v = r.stdout.trim();
   if (r.code !== 0 || !v || v === `%${name}%`) throw new Error(`no ${name}`);
