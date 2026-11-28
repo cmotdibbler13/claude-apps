@@ -30,7 +30,7 @@ test("the director plans shots, music and the join through the same code as the 
   assert.match(fnBody("async function makeShotList()"), /await planShotsNow\(\)/);
   assert.match(fnBody("async function planMusic()"), /await planMusicNow\(\)/);
   assert.match(src, /joinVoiceover: stepAction\("VOICEOVER", async \(allowFlagged\) => \{\s*userStarted\(\);\s*await joinNow\(allowFlagged\);/);
-  const open = fnBody("function openDirector(store)");
+  const open = src.slice(src.indexOf("const directors = makeDirectorSlot("), src.indexOf("function openDirector(store)"));
   for (const k of ["planShots: () => { own(); return planShotsNow(); }", "planMusic: () => { own(); return planMusicNow(); }", "join: () => { own(); return joinNow(false); }"]) assert.ok(open.includes(k), k);
 });
 
@@ -53,4 +53,24 @@ test("Jon's choose, redo and score choice on the cards are marked as his", () =>
 test("the version label is v43", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /<span class="ver"[^>]*>v43<\/span>/);
+});
+
+test("a replaced director's moves can't land on the film: own() checks this director, and the slot waits for the old one", () => {
+  const slot = src.slice(src.indexOf("const directors = makeDirectorSlot("), src.indexOf("function openDirector(store)"));
+  assert.match(slot, /const own = \(\) => \{ if \(!isCurrent\(\) \|\| app\.store !== store\) throw new Error\(FILM_CLOSED\); \};/);
+  assert.match(fnBody("function openDirector(store)"), /directors\.open\(store\)/);
+  assert.match(fnBody("function closeDirector()"), /directors\.close\(\)/);
+  assert.match(fnBody("function directorAction(fn)"), /await cur\.started;/);
+});
+
+test("marking Jon's pick never fails the card's own press", () => {
+  assert.match(fnBody("async function markJon(id, opts)"), /try \{[^}]*ops\.markJon\(id, opts\);\s*\}\s*catch \(e\) \{ console\.error\(e\); \}/);
+});
+
+test("the panel's redo is priced against the ceiling before the card's redo, and refunded when no take started", () => {
+  const redo = src.slice(src.indexOf("  redo: directorAction("), src.indexOf("  useLibrary: directorAction("));
+  const charge = redo.indexOf("await ops.chargeRedo(id)"), card = redo.indexOf("reviewActions.redo(id, note)");
+  assert.ok(charge > 0 && card > charge);
+  assert.match(redo, /if \(!charge\.go\) return;/);
+  assert.match(redo, /finally \{ if \(takes\(\) === before\) await ops\.refund\(charge\.cost\); \}/);
 });

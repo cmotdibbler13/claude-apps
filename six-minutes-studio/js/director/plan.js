@@ -67,6 +67,7 @@ export function startDirector(state, { runner, now }) {
     picks: jon,
     library: {},
     previews: {},
+    previewsFor: null,
     autoApproved: [],
     sheetOnly: null,
     error: null,
@@ -238,7 +239,9 @@ const CHECKS = {
   mix: before1(mixStep),
   previews: before1((c) => {
     const sc = c.state.audio?.score;
-    const missing = doneTakes(sc).filter((t) => t.n !== sc.chosen && t.file && !c.d.previews?.[t.n]);
+    // Previews are of one join (director.previewsFor, the voiceover's at): after a new join they are made again.
+    const stale = c.d.previewsFor != null && c.d.previewsFor !== (c.state.mix?.voiceover?.at ?? null);
+    const missing = doneTakes(sc).filter((t) => t.n !== sc.chosen && t.file && (stale || !c.d.previews?.[t.n]));
     return missing.length ? { op: "previews" } : null;
   }),
   look: before1((c) => (c.state.presenter?.look ? null : { op: "suggestLook" })),

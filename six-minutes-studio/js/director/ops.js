@@ -26,7 +26,7 @@ import { nodeSig } from "../tools/elevenlabs.js";
 import { quickMix } from "../tools/quickmix.js";
 import { pickTake, pickScore as judgeScore } from "./judge.js";
 import { matchLibrary } from "./library.js";
-import { estimateAll } from "./ceiling.js";
+import { estimateAll, addSpend } from "./ceiling.js";
 import { pictures } from "./plan.js";
 
 export const REAL = {
@@ -48,29 +48,29 @@ const NO_LIBRARY = "Couldn't read the B-roll library, so new pictures are made."
 export function makeOps(deps) {
   const fns = { ...REAL, ...(deps.fns ?? {}) };
   const c = () => deps.ctx();
-  const st = () => c().store;
-  const now = () => c().host.now();
-  const asset = (id) => (st().state.assets ?? []).find((a) => a.id === id && !a.removedAt);
-  const need = (id) => { const a = asset(id); if (!a) throw new Error(`${id} isn't in the review any more.`); return a; };
-  const dir = (fn) => st().update((s) => { if (!s.director) throw new Error("Claude isn't making this film."); fn(s.director); });
+  // Each op takes the film's ctx once and uses it throughout, so every write lands on the film it started on.
+  const assetIn = (ctx, id) => (ctx.store.state.assets ?? []).find((a) => a.id === id && !a.removedAt);
+  const need = (ctx, id) => { const a = assetIn(ctx, id); if (!a) throw new Error(`${id} isn't in the review any more.`); return a; };
+  const dir = (ctx, fn) => ctx.store.update((s) => { if (!s.director) throw new Error("Claude isn't making this film."); fn(s.director); });
   const addAuto = (d, id) => { d.autoApproved = [...new Set([...(d.autoApproved ?? []), id])]; };
-  const pickOf = (id) => st().state.director?.picks?.[id] ?? null;
+  const pickOf = (ctx, id) => ctx.store.state.director?.picks?.[id] ?? null;
+  const setPick = (d, id, p) => { d.picks = { ...(d.picks ?? {}), [id]: p }; };
 
   // Jon's own choice: the director never changes it after this.
-  async function markJon(id, { n = null, runnerUp, reason } = {}) {
-    if (!st().state.director) return;
-    const at = now();
-    await st().update((s) => {
+  async function markJon(id, { n = null, runnerUp, reason } = {}, ctx = c()) {
+    if (!ctx.store.state.director) return;
+    const at = ctx.host.now();
+    await ctx.store.update((s) => {
       const d = s.director;
       if (!d) return;
       const prev = d.picks?.[id] ?? null;
       const up = runnerUp !== undefined ? runnerUp : prev?.n != null && prev.n !== n ? prev.n : prev?.runnerUp ?? null;
-      d.picks = { ...(d.picks ?? {}), [id]: { n, runnerUp: up === n ? null : up, reason: reason ?? prev?.reason ?? null, goodEnough: true, by: "jon", at } };
+      setPick(d, id, { n, runnerUp: up === n ? null : up, reason: reason ?? prev?.reason ?? null, goodEnough: true, by: "jon", at });
     });
   }
 
-  function sfxNeedsFallback(x) {
-    if (x.approved || pickOf(x.id)?.by === "jon" || (x.takes ?? []).some(live)) return false;
+  function sfxNeedsFallback(ctx, x) {
+    if (x.approved || pickOf(ctx, x.id)?.by === "jon" || (x.takes ?? []).some(live)) return false;
     const takes = x.takes ?? [];
     if (takes.some((t) => t.source === "elevenlabs")) return false;
     const sa = takes.filter((t) => t.source === "stableaudio");
@@ -88,10 +88,13 @@ export function makeOps(deps) {
     scoreCost: async () => { await fns.getEstimate(c(), "SCORE"); },
     // The two scores were approved by the start press; the cost is asked again first, so it is the current prompt's.
     scoreTakes: async () => {
-      await fns.getEstimate(c(), "SCORE");
-      await fns.startAudioTake(c(), "SCORE", { count: 2 });
+      const ctx = c();
+      await fns.getEstimate(ctx, "SCORE");
+      await fns.startAudioTake(ctx, "SCORE", { count: 2 });
     },
 
+    // The pick is saved before the score is chosen and approved: a film closed part way never has an approved
+    // score that isn't Claude's recorded pick.
     async pickScore() {
       const ctx = c();
       const sc = ctx.store.state.audio?.score;
@@ -103,35 +106,40 @@ export function makeOps(deps) {
       const vo = ctx.store.state.mix?.voiceover;
       const filmS = Number.isFinite(vo?.lengthS) ? vo.lengthS + Number(ctx.settings?.endCardS ?? 12) : sc?.durationS ?? null;
       const p = await fns.pickScore(ctx.host, { brief: sc?.prompt ?? "", filmS, takes });
+      const at = ctx.host.now();
+      await dir(ctx, (d) => {
+        addAuto(d, "SCORE");
+        setPick(d, "SCORE", { n: p.n, runnerUp: p.runnerUp ?? null, reason: p.reason, goodEnough: true, by: "claude", at });
+      });
       await fns.chooseAudio(ctx, "SCORE", p.n);
       await fns.approveAudio(ctx, "SCORE");
-      const at = now();
-      await dir((d) => {
-        addAuto(d, "SCORE");
-        d.picks = { ...(d.picks ?? {}), SCORE: { n: p.n, runnerUp: p.runnerUp ?? null, reason: p.reason, goodEnough: true, by: "claude", at } };
-      });
     },
 
     fit: () => fns.startFit(deps.mixCtx()),
     mix: () => fns.startMix(deps.mixCtx()),
     // After Stop 2 (R7): the mix with the sound effects, approved by Claude; Jon hears it at the end.
     async approveMix() {
-      await fns.approveMix(deps.mixCtx());
-      await dir((d) => addAuto(d, "MIX"));
+      const ctx = deps.mixCtx();
+      await dir(ctx, (d) => addAuto(d, "MIX"));
+      await fns.approveMix(ctx);
     },
 
+    // One quick mix per other score take, named by the join it was made from: a new join makes new ones.
     async previews() {
       const ctx = c(), store = ctx.store;
       const sc = store.state.audio?.score;
-      const voice = store.state.mix?.voiceover?.wav;
-      if (!voice) throw new Error("Join the voiceover first.");
+      const vo = store.state.mix?.voiceover;
+      if (!vo?.wav) throw new Error("Join the voiceover first.");
       const out = join(store.dir, "studio", "mix");
       await ctx.host.fs.mkdir(out);
+      const fresh = (store.state.director?.previewsFor ?? null) === (vo.at ?? null);
+      if (!fresh) await dir(ctx, (d) => { d.previews = {}; d.previewsFor = vo.at ?? null; });
       const have = store.state.director?.previews ?? {};
+      const tag = vo.at != null ? `_j${vo.at}` : "";
       for (const t of doneTakes(sc)) {
         if (t.n === sc.chosen || !t.file || have[t.n]) continue;
-        const file = await fns.quickMix(ctx.host, { voice, score: t.file, out: join(out, `${projectOf(store.dir)}_score_t${t.n}_preview.wav`) });
-        await dir((d) => { d.previews = { ...(d.previews ?? {}), [t.n]: file }; });
+        const file = await fns.quickMix(ctx.host, { voice: vo.wav, score: t.file, out: join(out, `${projectOf(store.dir)}_score_t${t.n}_preview${tag}.wav`) });
+        await dir(ctx, (d) => { d.previews = { ...(d.previews ?? {}), [t.n]: file }; d.previewsFor = vo.at ?? null; });
       }
     },
 
@@ -147,17 +155,17 @@ export function makeOps(deps) {
     async estimate() {
       const ctx = c();
       const est = await fns.estimateAll(deps.estimate, ctx.store.state, { settings: ctx.settings ?? {}, transcript: ctx.transcript ?? null });
-      const at = now();
-      await dir((d) => { d.estimates = est; d.estimatesAt = at; });
+      const at = ctx.host.now();
+      await dir(ctx, (d) => { d.estimates = est; d.estimatesAt = at; });
     },
 
     async library({ id }) {
       const ctx = c();
-      const a = need(id);
+      const a = need(ctx, id);
       let entries = null;
       try { entries = (await fns.readCatalogue(ctx.host, deps.root())).entries; } catch { entries = null; }
       const r = entries ? await fns.matchLibrary(ctx.host, { asset: a, entries, root: deps.root() }) : { match: null, reason: NO_LIBRARY };
-      await dir((d) => { d.library = { ...(d.library ?? {}), [id]: { match: r.match ?? null, reason: r.reason } }; });
+      await dir(ctx, (d) => { d.library = { ...(d.library ?? {}), [id]: { match: r.match ?? null, reason: r.reason } }; });
     },
 
     // R8: the library clip is used as a take, and counts as Claude's pick.
@@ -166,55 +174,62 @@ export function makeOps(deps) {
       const lib = ctx.store.state.director?.library?.[id];
       if (!lib?.match) throw new Error(`${id} has no library clip.`);
       const take = await fns.useLibraryClip(ctx, id, lib.match);
-      const at = now();
-      await dir((d) => { d.picks = { ...(d.picks ?? {}), [id]: { n: take.n, runnerUp: null, reason: lib.reason, goodEnough: true, by, at } }; });
+      const at = ctx.host.now();
+      await dir(ctx, (d) => { setPick(d, id, { n: take.n, runnerUp: null, reason: lib.reason, goodEnough: true, by, at }); });
     },
 
     async take({ id, tool }) {
-      const a = need(id);
-      if (a.tool !== tool && (a.kind === "broll" || a.kind === "lineart")) await fns.setTool(c(), id, tool);
-      await fns.startTake(c(), id);
+      const ctx = c();
+      const a = need(ctx, id);
+      if (a.tool !== tool && (a.kind === "broll" || a.kind === "lineart")) await fns.setTool(ctx, id, tool);
+      await fns.startTake(ctx, id);
     },
 
+    // The pick is saved before the take is chosen (see pickScore).
     async pick({ id }) {
       const ctx = c();
-      const a = need(id);
-      if (pickOf(id)?.by === "jon") return; // Jon chose: never overridden
+      const a = need(ctx, id);
+      if (pickOf(ctx, id)?.by === "jon") return; // Jon chose: never overridden
       const takes = doneTakes(a).filter((t) => t.file).map((t) => ({ ...t, lengthS: Number.isFinite(t.lengthS) ? t.lengthS : CLIP_S }));
       if (!takes.length) throw new Error(`${id} has no finished take to pick from.`);
       const stills = join(ctx.store.dir, "studio", "tmp", "director_stills");
       await ctx.host.fs.mkdir(stills);
       const p = await fns.pickTake(ctx.host, { asset: a, takes, dir: stills });
-      await fns.choose(ctx, id, p.n);
-      const at = now();
-      await dir((d) => {
-        if (d.picks?.[id]?.by === "jon") return;
-        d.picks = { ...(d.picks ?? {}), [id]: { n: p.n, runnerUp: p.runnerUp ?? null, reason: p.reason, goodEnough: !!p.goodEnough, by: "claude", at } };
+      const at = ctx.host.now();
+      let jon = false;
+      await dir(ctx, (d) => {
+        if (d.picks?.[id]?.by === "jon") { jon = true; return; }
+        setPick(d, id, { n: p.n, runnerUp: p.runnerUp ?? null, reason: p.reason, goodEnough: !!p.goodEnough, by: "claude", at });
       });
+      if (!jon) await fns.choose(ctx, id, p.n);
     },
 
     // The drawing a 3D or animated version is made from (R4).
     async approveSource({ id }) {
-      await fns.approve(c(), id);
-      await dir((d) => addAuto(d, id));
+      const ctx = c();
+      await dir(ctx, (d) => addAuto(d, id));
+      await fns.approve(ctx, id);
     },
 
     sfxTake: ({ id }) => fns.startAudioTake(c(), id),
     // Paid, inside the ceiling: one ElevenLabs try when the Stable Audio take failed or came out quiet.
     async sfxFallback({ id }) {
-      await fns.editItem(st(), id, { source: "elevenlabs" });
-      await fns.getEstimate(c(), id);
-      await fns.startAudioTake(c(), id);
+      const ctx = c();
+      await fns.editItem(ctx.store, id, { source: "elevenlabs" });
+      await fns.getEstimate(ctx, id);
+      await fns.startAudioTake(ctx, id);
     },
 
     async clipTake({ id }) {
-      await dir((d) => { d.clipCheckedAt = null; });
-      await fns.startTake(c(), id);
+      const ctx = c();
+      await dir(ctx, (d) => { d.clipCheckedAt = null; });
+      await fns.startTake(ctx, id);
     },
     async clipCheck() {
-      await fns.checkClipAudio(c());
-      const at = now();
-      await dir((d) => { d.clipCheckedAt = at; });
+      const ctx = c();
+      await fns.checkClipAudio(ctx);
+      const at = ctx.host.now();
+      await dir(ctx, (d) => { d.clipCheckedAt = at; });
     },
 
     // A line Jon dropped from camera at Stop 3 gets one new shot, estimated, for the mini contact sheet.
@@ -229,26 +244,28 @@ export function makeOps(deps) {
         const est = await fns.estimateAll(deps.estimate, { assets: [a], director: { library: {} } }, { settings: ctx.settings ?? {}, transcript: null });
         cost = est.shots?.[a.id] ?? null;
       } catch { cost = null; }
-      await dir((d) => {
+      await dir(ctx, (d) => {
         d.estimates = { shots: { ...(d.estimates?.shots ?? {}), [a.id]: cost }, clips: { ...(d.estimates?.clips ?? {}) } };
         d.sheetOnly = [...new Set([...(d.sheetOnly ?? []), a.id])];
       });
     },
 
     async part2() {
-      await fns.approvePart2({ ...c(), root: deps.root() });
-      const at = now();
-      await dir((d) => { d.done = { ...d.done, part2: at }; });
+      const ctx = c();
+      await fns.approvePart2({ ...ctx, root: deps.root() });
+      const at = ctx.host.now();
+      await dir(ctx, (d) => { d.done = { ...d.done, part2: at }; });
     },
 
     // ---- the stops ----
     // Stop 1: the portrait Jon chose, the mix, and the ceiling for everything paid after it.
     async approveMixStop({ portrait, ceiling } = {}) {
       if (!(Number.isFinite(ceiling) && ceiling > 0)) throw new Error("Enter the most credits to spend.");
-      const p = st().state.presenter?.portraits;
-      if (portrait != null && !(p?.approved && p.chosen === portrait)) await fns.approvePortrait(c(), portrait);
-      if (!st().state.mix?.mix?.approved) await fns.approveMix(deps.mixCtx());
-      await dir((d) => { d.ceiling = ceiling; });
+      const ctx = deps.mixCtx();
+      const p = ctx.store.state.presenter?.portraits;
+      if (portrait != null && !(p?.approved && p.chosen === portrait)) await fns.approvePortrait(ctx, portrait);
+      if (!ctx.store.state.mix?.mix?.approved) await fns.approveMix(ctx);
+      await dir(ctx, (d) => { d.ceiling = ceiling; });
     },
     // Stop 2: every picture with a finished chosen take (only the mini sheet's after a dropped line), every sound effect.
     async approveSheet() {
@@ -261,7 +278,7 @@ export function makeOps(deps) {
       if (!only) {
         for (const x of state.audio?.sfx ?? []) if (!x.approved && chosenDone(x)) await fns.approveAudio(ctx, x.id);
       }
-      await dir((d) => { d.sheetOnly = null; });
+      await dir(ctx, (d) => { d.sheetOnly = null; });
     },
     // Stop 3: every clip still on camera with a finished take.
     async approveOnCam() {
@@ -273,15 +290,15 @@ export function makeOps(deps) {
     },
 
     // ---- Jon's presses on the panel ----
-    markJon,
+    markJon: (id, opts) => markJon(id, opts),
     // Stop 1: another score. The fit and the mix are made again from it, then Stop 1 comes back.
     async useScore(n) {
       const ctx = c();
-      const prev = pickOf("SCORE");
+      const prev = pickOf(ctx, "SCORE");
+      await markJon("SCORE", { n, runnerUp: prev?.n !== n ? prev?.n ?? null : prev?.runnerUp ?? null, reason: "Your choice." }, ctx);
       await fns.chooseAudio(ctx, "SCORE", n);
       await fns.approveAudio(ctx, "SCORE");
-      await markJon("SCORE", { n, runnerUp: prev?.n !== n ? prev?.n ?? null : prev?.runnerUp ?? null, reason: "Your choice." });
-      await dir((d) => { if (d.stop === "mix") d.stop = null; });
+      await dir(ctx, (d) => { if (d.stop === "mix") d.stop = null; });
     },
     usePortrait: (n) => fns.approvePortrait(c(), n),
     // A fresh look from Claude (avoiding the current one) and two portraits of it.
@@ -293,45 +310,75 @@ export function makeOps(deps) {
       const outfit = looks.outfits.find((o) => o !== cur?.outfit) ?? looks.outfits[0];
       const set = looks.sets.find((x) => x !== cur?.set) ?? looks.sets[0];
       await fns.setLook(ctx, { outfit, set });
-      await fns.startPortraits(c());
+      await fns.startPortraits(ctx);
     },
     // Stop 2: the runner-up instead.
     async swap(id) {
-      const pk = pickOf(id);
+      const ctx = c();
+      const pk = pickOf(ctx, id);
       if (pk?.runnerUp == null) throw new Error(`${id} has no runner-up.`);
-      await fns.choose(c(), id, pk.runnerUp);
-      await markJon(id, { n: pk.runnerUp, runnerUp: pk.n });
+      await fns.choose(ctx, id, pk.runnerUp);
+      await markJon(id, { n: pk.runnerUp, runnerUp: pk.n }, ctx);
     },
     useLibraryByHand: (id) => ops.useLibrary({ id }, "jon"),
     // Stop 3: keep a clip (a changed voiceover under it is kept too).
     async keep(id) {
-      const a = need(id);
-      if (a.voiceoverChanged) await fns.keepAnyway(c(), id);
-      if (!a.approved && chosenDone(a)) await fns.approve(c(), id);
-      await markJon(id, { n: a.chosen });
+      const ctx = c();
+      const a = need(ctx, id);
+      if (a.voiceoverChanged) await fns.keepAnyway(ctx, id);
+      if (!a.approved && chosenDone(a)) await fns.approve(ctx, id);
+      await markJon(id, { n: a.chosen }, ctx);
     },
     // Stop 3: the line goes back to voice-over; after Stop 3 Claude makes a shot for it.
     async drop(id) {
       const ctx = c();
-      const a = need(id);
+      const a = need(ctx, id);
       if (a.kind !== "presenter") throw new Error(`${id} isn't an on-camera clip.`);
       const ids = (ctx.store.state.presenter?.lines ?? []).map((l) => l.id).filter((x) => x !== a.lineId);
       await fns.setCameraLines(ctx, ids);
     },
 
+    // A new take Jon asks for at a stop while Claude makes the film: a Higgsfield one is priced from the director's
+    // estimates and checked against the ceiling like the director's own paid moves. Inside it, the cost is added
+    // to the spend before the take starts ({ go: true, cost }); over it, or with no known cost, the ceiling stop
+    // shows instead ({ go: false }). Free tools, or no director, go as they are.
+    async chargeRedo(id) {
+      const ctx = c();
+      const d = ctx.store.state.director;
+      const a = need(ctx, id);
+      if (!d?.on || a.tool !== "higgsfield") return { go: true, cost: 0 };
+      const cost = a.kind === "presenter" ? d.estimates?.clips?.[id] : d.estimates?.shots?.[id];
+      const known = Number.isFinite(cost);
+      const over = known && Number.isFinite(d.ceiling) ? (d.spent ?? 0) + cost - d.ceiling : NaN;
+      if (!(over <= 0)) {
+        const more = !known ? null : Number.isFinite(over) ? over : cost;
+        await dir(ctx, (x) => { x.stop = "ceiling"; x.raiseNeed = more; });
+        return { go: false, cost: null };
+      }
+      await dir(ctx, (x) => { Object.assign(x, addSpend(x, cost)); });
+      return { go: true, cost };
+    },
+    // The take didn't start after all: the spend is given back.
+    async refund(cost) {
+      if (!(Number.isFinite(cost) && cost !== 0)) return;
+      const ctx = c();
+      await dir(ctx, (x) => { Object.assign(x, addSpend(x, -cost)); });
+    },
+
     // For the view: the ElevenLabs cost of each sound effect that needs its fallback. Asking is free; an item
     // still on Stable Audio is moved to ElevenLabs first so its cost can be asked (no take starts here).
     async sfxCosts() {
+      const ctx = c();
       const out = {};
-      for (const x of st().state.audio?.sfx ?? []) {
-        if (!sfxNeedsFallback(x)) continue;
+      for (const x of ctx.store.state.audio?.sfx ?? []) {
+        if (!sfxNeedsFallback(ctx, x)) continue;
         try {
-          if (x.source !== "elevenlabs") await fns.editItem(st(), x.id, { source: "elevenlabs" });
-          const item = st().state.audio.sfx.find((y) => y.id === x.id);
+          if (x.source !== "elevenlabs") await fns.editItem(ctx.store, x.id, { source: "elevenlabs" });
+          const item = ctx.store.state.audio.sfx.find((y) => y.id === x.id);
           const sig = nodeSig("sfx", item);
           if (item.est?.sig === sig && item.node?.sig === sig && Number.isFinite(item.est.credits)) { out[x.id] = item.est.credits; continue; }
           if (estFailed.get(x.id) === sig) { out[x.id] = null; continue; }
-          try { out[x.id] = await fns.getEstimate(c(), x.id); } catch { estFailed.set(x.id, sig); out[x.id] = null; }
+          try { out[x.id] = await fns.getEstimate(ctx, x.id); } catch { estFailed.set(x.id, sig); out[x.id] = null; }
         } catch { out[x.id] = null; }
       }
       return out;

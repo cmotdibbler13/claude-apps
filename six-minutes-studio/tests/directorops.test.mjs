@@ -303,3 +303,60 @@ test("a film with no shot list: once started, the first move plans the shots thr
   await ops[move.op](move);
   assert.deepEqual(names(calls), ["planShots"]);
 });
+
+test("previews are named by the join; after a new join they are made again, never reusing the old file", async () => {
+  const t = await setup((d) => {
+    d.audio = { score: { id: "SCORE", takes: [done(1), done(2)], chosen: 1 }, sfx: [] };
+    d.mix = { voiceover: { status: "done", wav: "v.wav", at: 700 } };
+    d.director.previews = { 2: "old.wav" };
+    d.director.previewsFor = 600;
+  });
+  const outs = [];
+  const { ops } = opsFor(t, { quickMix: async (h, a) => { outs.push(a.out); return a.out; } });
+  await ops.previews({ op: "previews" });
+  assert.deepEqual(outs, [`${DIR}\\studio\\mix\\Film_A_score_t2_preview_j700.wav`]);
+  assert.deepEqual(t.store.state.director.previews, { 2: outs[0] });
+  assert.equal(t.store.state.director.previewsFor, 700);
+});
+
+test("a pick is saved before the take is chosen, and the score pick before it is approved", async () => {
+  const t = await setup((d) => {
+    d.assets = [shot({ takes: [done(1), done(2)], chosen: 2 })];
+    d.audio = { score: { id: "SCORE", takes: [{ n: 1, status: "done", file: "s1", lengthS: 1, meanDb: -1, peakDb: -1 }], chosen: 1 }, sfx: [] };
+  });
+  const seen = [];
+  const { ops } = opsFor(t, {
+    pickTake: async () => ({ n: 1, runnerUp: 2, reason: "r", goodEnough: true }),
+    choose: async () => { seen.push(["choose", !!t.store.state.director.picks["HF-01"]]); },
+    pickScore: async () => ({ n: 1, runnerUp: null, reason: "r" }),
+    chooseAudio: async () => { seen.push(["chooseAudio", !!t.store.state.director.picks.SCORE, t.store.state.director.autoApproved.includes("SCORE")]); },
+    approveAudio: async () => { throw new Error("The film was closed."); },
+  });
+  await ops.pick({ op: "pick", id: "HF-01" });
+  await assert.rejects(ops.pickScore({ op: "pickScore" }), /closed/);
+  assert.deepEqual(seen, [["choose", true], ["chooseAudio", true, true]]);
+});
+
+test("Jon's redo of a Higgsfield picture is priced and checked against the ceiling", async () => {
+  const t = await setup((d) => {
+    d.assets = [shot({ takes: [done(1)], chosen: 1 }), shot({ id: "HF-02", tool: "comfyui" }), { id: "TC-01", kind: "presenter", tool: "higgsfield", lineId: "2", takes: [done(1)], chosen: 1 }];
+    Object.assign(d.director, { ceiling: 50, spent: 30, stop: "sheet", estimates: { shots: { "HF-01": 15 }, clips: { "TC-01": 40 } } });
+  });
+  const { ops } = opsFor(t);
+  assert.deepEqual(await ops.chargeRedo("HF-02"), { go: true, cost: 0 }); // ComfyUI is free
+  assert.equal(t.store.state.director.spent, 30);
+  assert.deepEqual(await ops.chargeRedo("HF-01"), { go: true, cost: 15 });
+  assert.equal(t.store.state.director.spent, 45);
+  await ops.refund(15);
+  assert.equal(t.store.state.director.spent, 30);
+  // Over the ceiling: the ceiling stop shows with what more is needed, and nothing is spent.
+  assert.deepEqual(await ops.chargeRedo("TC-01"), { go: false, cost: null });
+  const d = t.store.state.director;
+  assert.equal(d.stop, "ceiling");
+  assert.equal(d.raiseNeed, 20);
+  assert.equal(d.spent, 30);
+  // No estimate: the ceiling stop with the cost unknown.
+  await t.store.update((s) => { s.director.estimates.shots = {}; s.director.stop = "sheet"; });
+  assert.deepEqual(await ops.chargeRedo("HF-01"), { go: false, cost: null });
+  assert.equal(t.store.state.director.raiseNeed, null);
+});

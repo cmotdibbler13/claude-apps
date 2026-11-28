@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { FakeHost } from "./fake-host.mjs";
 import { openFilm } from "../js/store.js";
 import { startDirector } from "../js/director/plan.js";
-import { makeDirector } from "../js/director/run.js";
+import { makeDirector, makeDirectorSlot } from "../js/director/run.js";
 
 const DIR = "S:\\Youtube video ideas\\Film A";
 const ME = "DESKTOP";
@@ -323,4 +323,49 @@ test("a stop already saved is not saved again (each save kicks the director)", a
   await d.kick();
   await d.kick();
   assert.equal(saves, 0);
+});
+
+test("a refused takeOver changes nothing, not even the executor's own records", async () => {
+  const store = await setup(startDirector({}, { runner: "LAPTOP", now: 1 }));
+  let runs = 0;
+  const { d } = make(store, { planShots: async () => { runs++; await store.update((s) => { s.assets = [shot()]; }); } }, { runnerSeen: () => true });
+  await d.stop(); // the film was closed
+  await assert.rejects(d.takeOver(), { message: "Claude is running this film on LAPTOP." });
+  await store.update((s) => { s.director.runner = ME; });
+  await d.kick(); // still stopped: a refused takeOver didn't start it again
+  assert.equal(runs, 0);
+});
+
+test("film A, then B, then A again: A's new director waits for the old one's move, so the move runs once", async () => {
+  const stores = { A: await setup(startDirector({}, { runner: ME, now: 1 })), B: await setup(null) };
+  let release, running = 0, most = 0, calls = 0;
+  const gate = new Promise((r) => { release = r; });
+  const slot = makeDirectorSlot((store, isCurrent) => {
+    const ops = {
+      planShots: async () => {
+        calls++; running++; most = Math.max(most, running);
+        if (calls === 1) await gate;
+        await store.update((s) => { s.assets = [shot()]; });
+        running--;
+      },
+      planMusic: async () => { await store.update((s) => { s.audio = { score: { id: "SCORE", takes: [] }, sfx: [] }; }); },
+    };
+    const d = makeDirector({ store, ops, gatherView: async () => view(), computer: ME, now: () => 777, log: () => {}, sleep: async () => {} });
+    return { d, isCurrent };
+  });
+  const a1 = slot.open(stores.A);
+  await new Promise((r) => setTimeout(r, 5)); // A's first director is inside planShots
+  assert.equal(calls, 1);
+  slot.open(stores.B);
+  const a2 = slot.open(stores.A);
+  assert.equal(a1.isCurrent(), false);
+  assert.equal(a2.isCurrent(), true);
+  await slot.kick(); // too early: a2 isn't kicking until the old one stopped
+  assert.equal(calls, 1);
+  release();
+  await a2.started;
+  await slot.kick();
+  assert.equal(most, 1);
+  assert.equal(calls, 1); // the shot list was made once; a2 went on to the music
+  assert.ok(stores.A.state.audio);
 });

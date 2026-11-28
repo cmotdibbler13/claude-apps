@@ -43,7 +43,7 @@ import { makeStemFitRunner, listExports } from "./tools/stemfit.js";
 import { makeMixdownRunner } from "./tools/mixdown.js";
 import { startFit, startMix, useStemRemixerExport, approveMix, parseCsv, openFitInStemRemixer, stemExportDir, pastedPath, goodFrame, joinStale } from "./mixplan.js";
 import { canSendImages } from "./images.js";
-import { makeDirector } from "./director/run.js";
+import { makeDirector, makeDirectorSlot } from "./director/run.js";
 import { makeOps } from "./director/ops.js";
 import { stepStatus } from "./director/plan.js";
 import { mountProbe, saveRoot } from "./ui/probe.js";
@@ -1183,10 +1183,11 @@ async function copyMessage(text, box) {
 const sameName = (a, b) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 const runnerSeen = (name) => !!name && (sameName(name, app.computer) || app.peers.some((p) => sameName(p.computer, name) && p.seen));
 
-function openDirector(store) {
-  closeDirector();
-  // Every call checks the director's film is still the one open, so nothing it does lands on another film.
-  const own = () => { if (app.store !== store) throw new Error(FILM_CLOSED); };
+// The slot keeps one director at a time and starts a new one only once the old one's move has finished.
+const directors = makeDirectorSlot((store, isCurrent) => {
+  // Every call checks this director is still the open film's (not only the same store), so a move of a director
+  // that was replaced never lands on the film again.
+  const own = () => { if (!isCurrent() || app.store !== store) throw new Error(FILM_CLOSED); };
   const ops = makeOps({
     ctx: () => { own(); return ctx(); },
     mixCtx: () => { own(); return mixCtx(); },
@@ -1199,18 +1200,20 @@ function openDirector(store) {
     estimate: (tool, input) => estimateCredits(app.host, tool, input),
   });
   const d = makeDirector({ store, ops, gatherView: () => gatherView(store, ops), computer: app.computer, now: () => app.host.now(), runnerSeen });
-  app.director = { store, ops, d };
-  kickDirector();
+  return { d, ops, isCurrent };
+});
+function openDirector(store) {
+  app.director = directors.open(store);
+  app.director.started.then(() => render());
 }
 function closeDirector() {
-  const cur = app.director;
   app.director = null;
-  if (cur) cur.d.stop().catch((e) => console.error(e));
+  directors.close().catch((e) => console.error(e));
 }
 function kickDirector() {
-  const cur = app.director;
+  const cur = directors.current;
   if (!cur || app.store !== cur.store) return;
-  cur.d.kick().catch((e) => console.error(e));
+  directors.kick().catch((e) => console.error(e));
 }
 
 // What the step machine needs to know that isn't in the film's state (plan.js: view).
@@ -1257,8 +1260,10 @@ function directorModelNow() {
 }
 
 // Jon's own choice on a card: the director never overrides it. Nothing to mark when Claude isn't making the film.
+// It never fails the card's own press (the choice is already saved): a failure is only logged.
 async function markJon(id, opts) {
-  if (app.director?.store === app.store) await app.director.ops.markJon(id, opts);
+  try { if (app.director?.store === app.store) await app.director.ops.markJon(id, opts); }
+  catch (e) { console.error(e); }
 }
 
 // One panel press at a time; a failure shows in the panel until the next press.
@@ -1267,7 +1272,8 @@ function directorAction(fn) {
     const r = app.review, cur = app.director;
     if (!cur || r.directorBusy) return;
     r.directorBusy = true; r.directorError = null; render();
-    try { await fn(cur, ...a); } catch (e) { if (app.review === r) r.directorError = msg(e); }
+    // A press waits until the film's earlier director (A, B, then A again) has stopped.
+    try { await cur.started; await fn(cur, ...a); } catch (e) { if (app.review === r) r.directorError = msg(e); }
     finally { r.directorBusy = false; render(); }
   };
 }
@@ -1288,9 +1294,19 @@ const directorActions = {
     await ops.anotherLook();
   }),
   swap: directorAction(({ ops }, id) => ops.swap(id)),
-  // The card's own Redo (its cost check included); the take is Jon's from then on.
-  redo: directorAction(async (cur, id, note) => {
-    if (!(await reviewActions.redo(id, note))) throw new Error(app.review.cardErrors.get(id) ?? `${id} wasn't redone.`);
+  // The card's own Redo (its cost check included); the take is Jon's from then on. A Higgsfield take is priced
+  // from the director's estimates and kept inside the ceiling (over it, the ceiling stop shows instead); its cost
+  // goes on the spend before it starts, and comes back off when no take started.
+  redo: directorAction(async ({ ops, store }, id, note) => {
+    if (!String(note ?? "").trim()) throw new Error("Write a note saying what should change.");
+    const takes = () => (store.state.assets.find((a) => a.id === id)?.takes ?? []).length;
+    const before = takes();
+    const charge = await ops.chargeRedo(id);
+    if (!charge.go) return;
+    let ok = false;
+    try { ok = await reviewActions.redo(id, note); }
+    finally { if (takes() === before) await ops.refund(charge.cost); }
+    if (!ok) throw new Error(app.review.cardErrors.get(id) ?? `${id} wasn't redone.`);
   }),
   useLibrary: directorAction(({ ops }, id) => ops.useLibraryByHand(id)),
   keep: directorAction(({ ops }, id) => ops.keep(id)),

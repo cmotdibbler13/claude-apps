@@ -178,14 +178,14 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
     if (!store.state.director?.on) throw new Error("Claude isn't making this film.");
     const allowed = (d) => d.runner === computer || d.paused || !runnerSeen(d.runner);
     if (!allowed(store.state.director)) throw new Error(`Claude is running this film on ${store.state.director.runner}.`);
-    stopped = false;
-    lastRun = null;
     await store.update((s) => {
       const d = s.director;
       if (!d?.on) throw new Error("Claude isn't making this film.");
       if (!allowed(d)) throw new Error(`Claude is running this film on ${d.runner}.`);
       d.runner = computer;
     });
+    stopped = false; // only once the film is this computer's: a refusal changes nothing
+    lastRun = null;
     carryOnKicking();
   }
 
@@ -197,4 +197,39 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
   }
 
   return { start, pause, carryOn, kick, stop, approveStop, raise, takeOver };
+}
+
+// The director of the one open film. make(store, isCurrent) -> { d, ...extras } builds a director whose ops check
+// isCurrent() (this director is still the open one, not only the same store: the session keeps one store per film,
+// so A, then B, then A again gives the same store). A new director doesn't kick until every older one has stopped,
+// and stop() waits for a move that is running, so two directors never run moves on one film at once.
+export function makeDirectorSlot(make) {
+  let cur = null, stopping = Promise.resolve();
+  const retire = () => {
+    const prev = cur;
+    cur = null;
+    if (prev) stopping = Promise.all([stopping, Promise.resolve(prev.d.stop()).catch(() => {})]).then(() => {});
+    return stopping;
+  };
+  return {
+    get current() { return cur; },
+    open(store) {
+      retire();
+      const entry = { store, ready: false };
+      const isCurrent = () => cur === entry;
+      Object.assign(entry, make(store, isCurrent));
+      cur = entry;
+      entry.started = stopping.then(() => {
+        if (!isCurrent()) return;
+        entry.ready = true;
+        return entry.d.kick();
+      }).catch(() => {});
+      return entry;
+    },
+    close: retire,
+    kick() {
+      if (!cur?.ready) return Promise.resolve();
+      return cur.d.kick();
+    },
+  };
 }

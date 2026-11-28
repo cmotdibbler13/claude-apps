@@ -509,3 +509,10 @@ test("no score: no score pick, fit or mix", () => {
   const m = nextMove(a, view());
   assert.ok(m.op !== "mix" && m.op !== "approveMix" && m.op !== "fit");
 });
+
+test("previews made from an earlier join are made again", () => {
+  const s = film({ dir: { previewsFor: 100 } });
+  assert.notDeepEqual(nextMove(s, view()), { op: "previews" });
+  s.director.previewsFor = 50; // the voiceover was joined again since (its at is 100)
+  assert.deepEqual(nextMove(s, view()), { op: "previews" });
+});
