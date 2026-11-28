@@ -47,6 +47,9 @@ import { approvePart2, part2InFlight, alreadyText } from "./part2run.js";
 import { createFilm, currentDraft, part1Busy, writeScript, redoOne, editClip, editLists, restoreDraft, setPicks, approvePart1 } from "./part1run.js";
 import { filmFolders, takenPrefixes, briefsIn, addBrief } from "./part1setup.js";
 import { clipList } from "./part1script.js";
+import { openWebLink } from "./archivelinks.js";
+import { saveAsNames } from "./archive.js";
+import * as linksView from "./ui/links.js";
 import { loadItems, findPictures, usePicture, addPicture } from "./archiverun.js";
 import * as newFilmView from "./ui/newfilm.js";
 import { part1Model, listRows, listFromRows, LISTS } from "./ui/part1.js";
@@ -291,8 +294,19 @@ async function renderNow() {
     proposeOnce();
     loadTranscript();
     loadOnCamera();
+  } else if (app.view === "links") {
+    const film = app.film && app.store ? { dir: app.film.dir, title: app.film.title ?? "" } : null;
+    const archive = app.store?.state?.archive ?? { items: [] };
+    paint("links", $("view-links"), linksView.linksModel({ film, archive, saveAs: film ? saveAsNames(archive, film, { taken: [] }) : new Map(), error: app.linksError ?? null }), linksView, linksActions);
   }
 }
+
+const linksActions = {
+  open(url) {
+    app.linksError = null;
+    openWebLink(app.host, url).catch((e) => { app.linksError = msg(e); render(); });
+  },
+};
 
 // "Choose presenter photos…" (Probe and On camera): copy them under the root, list them in .studio-settings.json,
 // then re-read the settings so every runner sees the new photos at once.

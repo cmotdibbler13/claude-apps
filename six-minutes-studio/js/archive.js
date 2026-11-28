@@ -99,8 +99,10 @@ export function creditsTable(archive) {
   return [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.map(cell).join(" | ")} |`)].join("\n");
 }
 
-export function handoverText(archive, film, { taken = [] } = {}) {
-  const out = ["# Pictures to download yourself", ""];
+// The path each item's picture is to be saved as: the film's archive folder, the item's slug and extension, then _2, _3...
+// when another item, an existing pick file or a name in `taken` already has it. Items Jon hands over (or Wikimedia
+// refused) are named first, in list order, so handoverText is stable; a chosen pick with no file comes after them.
+export function saveAsNames(archive, film, { taken = [] } = {}) {
   const folder = join(film?.dir, "archive");
   const used = new Set(taken.map((n) => String(n).toLowerCase()));
   for (const it of archive?.items ?? []) for (const p of it.picks ?? []) if (p.file) used.add(baseName(p.file).toLowerCase());
@@ -112,20 +114,37 @@ export function handoverText(archive, film, { taken = [] } = {}) {
     used.add(n.toLowerCase());
     return n;
   };
+  const names = new Map();
+  for (const it of archive?.items ?? []) {
+    if (!it.handedOver && !it.refused) continue;
+    const p = chosenPick(it) ?? (it.refused ? null : it.picks?.[0] ?? null);
+    const name = p ? (p.file ? baseName(p.file) : unique(wantedName(it, p))) : unique(`${slug(it.item)}.jpg`);
+    names.set(it.id, join(folder, name));
+  }
+  for (const it of archive?.items ?? []) {
+    const p = chosenPick(it);
+    if (names.has(it.id) || !p) continue;
+    names.set(it.id, join(folder, p.file ? baseName(p.file) : unique(wantedName(it, p))));
+  }
+  return names;
+}
+
+export function handoverText(archive, film, { taken = [] } = {}) {
+  const out = ["# Pictures to download yourself", ""];
+  const names = saveAsNames(archive, film, { taken });
   for (const it of archive?.items ?? []) {
     if (!it.handedOver && !it.refused) continue;
     const p = chosenPick(it) ?? (it.refused ? null : it.picks?.[0] ?? null);
     out.push(`## ${label(it)}`, "");
     if (it.where) out.push(`- Where: ${it.where}`);
     if (p) {
-      const name = p.file ? baseName(p.file) : unique(wantedName(it, p));
       out.push(`- Commons page: ${p.page}`, `- Original: ${p.original}`, `- Licence: ${p.licence}${p.licenceUrl ? ` (${p.licenceUrl})` : ""}`, `- Author: ${p.author}`, `- Credit line: ${p.credit}`,
-        "- Resolution wanted: full size", `- Save as: ${join(folder, name)}`);
+        "- Resolution wanted: full size", `- Save as: ${names.get(it.id)}`);
       if (/\.tiff?$/i.test(p.original ?? "")) out.push("- Studio would save a TIFF as a 4,000 px JPEG; the full TIFF is fine to download.");
     } else {
       out.push("- Nothing chosen yet. Search here:");
       for (const l of searchLinks(it.words, it.item)) out.push(`  - ${l.label}: ${l.url}`);
-      out.push("- Resolution wanted: full size", `- Save as: ${join(folder, unique(`${slug(it.item)}.jpg`))}`);
+      out.push("- Resolution wanted: full size", `- Save as: ${names.get(it.id)}`);
     }
     out.push("");
   }
