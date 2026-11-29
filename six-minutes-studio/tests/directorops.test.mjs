@@ -278,7 +278,7 @@ test("each op leaves a state change", async () => {
     { op: "mix" }, { op: "approveMix" }, { op: "previews" }, { op: "suggestLook" }, { op: "portraits" }, { op: "estimate" },
     { op: "library", id: "HF-01" }, { op: "useLibrary", id: "HF-01" }, { op: "take", id: "HF-01", tool: "comfyui" }, { op: "pick", id: "HF-01" },
     { op: "approveSource", id: "HF-01" }, { op: "sfxTake", id: "SFX-01" }, { op: "sfxFallback", id: "SFX-01" }, { op: "clipTake", id: "HF-01" },
-    { op: "clipCheck" }, { op: "shotForLine", lineId: "2" }, { op: "part2" },
+    { op: "clipCheck" }, { op: "shotForLine", lineId: "2" }, { op: "part2" }, { op: "estimateOne", id: "HF-01" },
   ];
   for (const move of moves) {
     const t = await setup(fill);
@@ -360,12 +360,17 @@ test("Jon's redo of a Higgsfield picture is priced and checked against the ceili
   assert.equal(d.stop, "ceiling");
   assert.equal(d.raiseNeed, 20);
   assert.equal(d.spent, 30);
-  // No estimate: the ceiling stop with the cost unknown.
+  // No estimate: it is asked first; still unknown, the ceiling stop names the shot.
   await t.store.update((s) => { s.director.estimates.shots = {}; s.director.stop = "sheet"; });
-  const unknown = await ops.chargeRedo("HF-01");
+  const asked = [];
+  const { ops: ops2 } = opsFor(t, { estimateAll: async (est, state) => { asked.push(state.assets.map((a) => a.id)); return { shots: {}, clips: {} }; } });
+  const unknown = await ops2.chargeRedo("HF-01");
+  assert.deepEqual(asked, [["HF-01"]]);
   assert.equal(unknown.go, false);
   assert.match(unknown.why, /isn't known/);
   assert.equal(t.store.state.director.raiseNeed, null);
+  assert.equal(t.store.state.director.raiseFor, "HF-01");
+  assert.equal(t.store.state.director.estimates.shots["HF-01"], null);
 });
 
 test("an over-ceiling redo's stop survives the director's next pass, until raised", async () => {
@@ -405,4 +410,61 @@ test("a pick whose choose fails is taken back, so Carry on picks again", async (
   await assert.rejects(ops.pick({ op: "pick", id: "HF-01" }), /busy/);
   assert.equal(t.store.state.director.picks["HF-01"], undefined);
   assert.deepEqual(nextMove(t.store.state, { busyIds: new Set(), comfy: {} }).op, "pick");
+});
+
+// ---- final review fixes ----
+test("estimateOne asks one shot's or clip's cost and saves it, null when it can't be had", async () => {
+  const t = await setup((d) => {
+    d.assets = [shot(), { id: "TC-01", kind: "presenter", tool: "higgsfield", lineId: "2", takes: [], chosen: 0 }];
+    d.director.estimates = { shots: { "HF-09": 3 }, clips: {} };
+  });
+  const seen = [];
+  const { ops } = opsFor(t, { estimateAll: async (est, state, o) => { seen.push([state.assets.map((a) => a.id), o.transcript]); return state.assets[0].kind === "presenter" ? { shots: {}, clips: { "TC-01": 12 } } : { shots: {}, clips: {} }; } });
+  await ops.estimateOne({ op: "estimateOne", id: "HF-01" });
+  await ops.estimateOne({ op: "estimateOne", id: "TC-01" });
+  assert.deepEqual(t.store.state.director.estimates, { shots: { "HF-09": 3, "HF-01": null }, clips: { "TC-01": 12 } });
+  assert.deepEqual(seen.map((x) => x[0]), [["HF-01"], ["TC-01"]]);
+});
+
+test("forgetEstimate lets a cue's failed estimate be asked again", async () => {
+  const t = await setup((d) => {
+    d.audio = { score: null, sfx: [{ id: "SFX-01", prompt: "rain", durationS: 5, loop: false, source: "elevenlabs", takes: [{ n: 1, source: "stableaudio", status: "failed" }] }] };
+  });
+  let asks = 0;
+  const { ops } = opsFor(t, { getEstimate: async () => { asks++; throw new Error("no"); } });
+  await ops.sfxCosts();
+  await ops.sfxCosts();
+  assert.equal(asks, 1);
+  ops.forgetEstimate("SFX-01");
+  await ops.sfxCosts();
+  assert.equal(asks, 2);
+});
+
+test("drop records the dropped line even when the clip had no takes; shotForLine finds it there", async () => {
+  const t = await setup((d) => {
+    d.presenter = { lines: [{ id: "2", from: "script" }] };
+    d.assets = [{ id: "TC-01", kind: "presenter", lineId: "2", line: "I went to the rock.", lineIndex: 3, takes: [], chosen: 0 }];
+  });
+  const { ops, calls } = opsFor(t, {
+    setCameraLines: async (ctx, ids) => { await ctx.store.update((d) => { d.assets = []; d.presenter.lines = ids.map((id) => ({ id })); }); },
+    addShotForLine: async (host, store, a) => { const asset = shot({ id: "HF-05", line: a.line, lineIndex: a.lineIndex }); await store.update((d) => { d.assets.push(asset); }); return asset; },
+    estimateAll: async () => ({ shots: { "HF-05": 9 }, clips: {} }),
+  });
+  await ops.drop("TC-01");
+  assert.deepEqual(t.store.state.director.dropped, [{ lineId: "2", line: "I went to the rock.", lineIndex: 3, at: 5000 }]);
+  assert.equal(t.store.state.removed, undefined);
+  calls.length = 0;
+  await ops.shotForLine({ op: "shotForLine", lineId: "2" });
+  assert.deepEqual(calls[0], ["addShotForLine", { lineId: "2", line: "I went to the rock.", lineIndex: 3, scriptText: "S" }]);
+});
+
+test("a tool Jon switched by hand is his: markTool records it and take never switches it back", async () => {
+  const t = await setup((d) => { d.assets = [shot({ tool: "higgsfield" })]; });
+  const { ops, calls } = opsFor(t, { setTool: async () => {}, startTake: async () => {} });
+  await ops.markTool("HF-01");
+  assert.deepEqual(t.store.state.director.toolBy, { "HF-01": "jon" });
+  await ops.take({ op: "take", id: "HF-01", tool: "higgsfield" });
+  assert.deepEqual(calls, [["startTake", "HF-01"]]);
+  await assert.rejects(ops.take({ op: "take", id: "HF-01", tool: "comfyui" }), { message: "HF-01 is set to Higgsfield by you, so Claude leaves it." });
+  assert.deepEqual(calls, [["startTake", "HF-01"]]);
 });

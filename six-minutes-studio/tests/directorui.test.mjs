@@ -52,7 +52,7 @@ test("stop 1 needs a portrait before Approve", () => withDom(() => {
   assert.match(textOf(el), /Up to 8 credits for pictures and on camera; 1 cost unknown/);
   assert.equal(byText(el, "Use this one").length, 2);
   click(byText(el, "Use this score")[0]);
-  click(byText(el, "Another look")[0]);
+  click(byText(el, "Another look (8 credits)")[0]);
   assert.deepEqual(calls, [["useScore", 2], ["anotherLook"]]);
   st.presenter.portraits.chosen = 2;
   el = render(mk(d, st), calls);
@@ -97,8 +97,9 @@ test("other computer is read-only, with Run it here instead only when away", () 
   el = render({ ...m, runnerSeen: false }, calls);
   click(byText(el, RUN_HERE)[0]);
   assert.deepEqual(calls, [["takeOver"]]);
+  // Paused but still seen: no takeover (the desktop may be working on it).
   el = render(mk(dir({ paused: true }), {}, { thisComputer: "LAPTOP" }));
-  assert.equal(byText(el, RUN_HERE).length, 1);
+  assert.equal(byText(el, RUN_HERE).length, 0);
 }));
 
 test("ceiling stop offers Raise by the need", () => withDom(() => {
@@ -113,7 +114,7 @@ test("ceiling stop offers Raise by the need", () => withDom(() => {
 
 test("stop 3 shows clips with sync line and the three buttons", () => withDom(() => {
   const calls = [];
-  const c = (id, ch) => ({ id, kind: "presenter", line: `Say ${id}`, chosen: 1, voiceoverChanged: ch, takes: [take(1, `${id}.mp4`)] });
+  const c = (id, ch) => ({ id, kind: "presenter", line: `Say ${id}`, chosen: 1, checkedTake: 1, voiceoverChanged: ch, takes: [take(1, `${id}.mp4`)] });
   const el = render(mk(dir({ stop: "oncam" }), { assets: [c("TC-1", false), c("TC-2", true)] }), calls);
   assert.match(textOf(el), /In sync with the voiceover/);
   assert.match(textOf(el), /The voiceover for this line changed/);
@@ -170,4 +171,83 @@ test("ceiling stop with an unknown need has no Raise button", () => withDom(() =
 test("a press that failed shows its message, on or off", () => withDom(() => {
   assert.match(textOf(render(mk(dir(), {}, { uiError: "Couldn't start: no photos." }))), /Couldn't start: no photos\./);
   assert.match(textOf(render({ state: { director: null }, costs: {}, uiError: "Couldn't start: no photos." })), /Couldn't start: no photos\./);
+}));
+
+// ---- final review fixes ----
+test("an unknown cost names the shot, with Carry on and Skip this one", () => withDom(() => {
+  const calls = [];
+  const el = render(mk(dir({ stop: "ceiling", raiseNeed: null, raiseFor: "HF-07" })), calls);
+  assert.match(textOf(el), /HF-07's cost isn't known\./);
+  click(byText(el, "Carry on")[0]);
+  click(byText(el, "Skip this one")[0]);
+  assert.deepEqual(calls, [["carryOn"], ["skip"]]);
+}));
+
+test("while a take on the sheet is being made, Approve waits for it", () => withDom(() => {
+  const calls = [];
+  const a = (id, i, takes) => ({ id, kind: "broll", line: `Line ${id}`, lineIndex: i, chosen: takes.length, takes });
+  const st = { assets: [a("HF-01", 1, [take(1, "a.png")]), a("HF-02", 2, [take(1, "b.png"), { n: 2, status: "running" }])] };
+  let el = render(mk(dir({ stop: "sheet" }), st), calls);
+  let ok = byText(el, "Approve the pictures")[0];
+  assert.equal(ok.disabled, true);
+  assert.match(textOf(el), /Waiting for HF-02's new take/);
+  // A take being started (in the job list, not yet saved) counts too.
+  st.assets[1].takes[1].status = "done";
+  el = render(mk(dir({ stop: "sheet" }), st, { view: { busyIds: ["HF-01"] } }), calls);
+  assert.match(textOf(el), /Waiting for HF-01's new take/);
+  el = render(mk(dir({ stop: "sheet" }), st), calls);
+  ok = byText(el, "Approve the pictures")[0];
+  assert.ok(!ok.disabled);
+  // Stop 3 the same way.
+  const c = { id: "TC-1", kind: "presenter", line: "Say", chosen: 2, takes: [take(1, "c.mp4"), { n: 2, status: "queued" }] };
+  el = render(mk(dir({ stop: "oncam" }), { assets: [c] }), calls);
+  assert.equal(byText(el, "Approve on camera")[0].disabled, true);
+  assert.match(textOf(el), /Waiting for TC-1's new take/);
+}));
+
+test("after the Part 2 handover the panel says so and has no Pause", () => withDom(() => {
+  const el = render(mk(dir({ done: { mix: 1, sheet: 2, oncam: 3, part2: 4 } })));
+  assert.match(textOf(el), /Part 2 is handed over\. Building the film on the desktop comes in the next version of Studio\./);
+  assert.equal(byText(el, "Pause").length, 0);
+}));
+
+test("Use the library clip shows only when the chosen take isn't the library one", () => withDom(() => {
+  const match = { id: "L1", file: "l.mp4", description: "x" };
+  const a = (takes, chosen) => ({ id: "B", kind: "broll", line: "Line B", lineIndex: 1, chosen, takes });
+  const d = dir({ stop: "sheet", library: { B: { match } } });
+  let el = render(mk(d, { assets: [a([take(1, "l.mp4", { tool: "library" })], 1)] }));
+  assert.equal(byText(el, "Use the library clip").length, 0);
+  el = render(mk(d, { assets: [a([take(1, "l.mp4", { tool: "library" }), take(2, "b.png")], 2)] }));
+  assert.equal(byText(el, "Use the library clip").length, 1);
+}));
+
+test("the start press waits for both costs", () => withDom(() => {
+  const calls = [];
+  const lines = { presenter: { lines: [{ id: "2" }] } };
+  // Unknown costs: Get the costs, and the start is greyed.
+  let el = render({ state: { director: null, ...lines }, costs: { scores: null, portraits: 8 } }, calls);
+  assert.equal(byText(el, "Let Claude make the film")[0].disabled, true);
+  click(byText(el, "Let Claude make the film")[0]);
+  click(byText(el, "Get the costs")[0]);
+  assert.deepEqual(calls, [["getCosts"]]);
+  el = render({ state: { director: null, ...lines }, costs: { scores: 6, portraits: null, getting: true } }, calls);
+  assert.match(textOf(el), /Getting the costs…/);
+  assert.equal(byText(el, "Get the costs").length, 0);
+  assert.equal(byText(el, "Let Claude make the film")[0].disabled, true);
+  // Both known: the start goes.
+  el = render({ state: { director: null, ...lines }, costs: { scores: 6, portraits: 8 } }, calls);
+  assert.ok(!byText(el, "Let Claude make the film")[0].disabled);
+  // No on-camera lines: no portraits, so only the score cost is needed.
+  el = render({ state: { director: null }, costs: { scores: 6, portraits: null } }, calls);
+  assert.ok(!byText(el, "Let Claude make the film")[0].disabled);
+}));
+
+test("stop 3 says In sync only for a finished take that was checked", () => withDom(() => {
+  const c = (id, o) => ({ id, kind: "presenter", line: `Say ${id}`, chosen: 1, takes: [take(1, `${id}.mp4`)], ...o });
+  const el = render(mk(dir({ stop: "oncam" }), { assets: [c("TC-1", { checkedTake: 1 }), c("TC-2", {}), c("TC-3", { takes: [{ n: 1, status: "failed" }] })] }));
+  const rows = all(el, (x) => x.className === "dclip").map(textOf);
+  assert.match(rows[0], /In sync with the voiceover/);
+  assert.doesNotMatch(rows[1], /In sync/);
+  assert.match(rows[1], /Not checked against the voiceover yet/);
+  assert.doesNotMatch(rows[2], /In sync/);
 }));

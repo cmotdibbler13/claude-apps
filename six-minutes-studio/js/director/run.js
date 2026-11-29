@@ -10,15 +10,21 @@
 // ops: one async function per Move.op (same names), each called with the move, plus approveMixStop, approveSheet
 // and approveOnCam for the three stops. stop() only stops this executor kicking (the film was closed); the saved
 // state stays as it is. Jon's actions refuse on the other computer: only the computer that started it runs a film.
-// takeOver() moves a film to this computer when it is paused, or its computer isn't seen (runnerSeen(name), from
-// presence), so a film is never stranded on a computer that is off. An op that fails after stop() (the film was
-// closed under it) doesn't pause the film: it carries on from its saved state when the film is opened again.
-import { nextMove, startDirector } from "./plan.js";
+// takeOver() moves a film to this computer only when its computer isn't seen (runnerSeen(name), from presence), so a
+// film is never stranded on a computer that is off, and never taken from one that is working on it (R13). Each pass,
+// and takeOver, first reads the film again from disk (store.reload): a film the other computer took over is left
+// alone, with nothing saved. An op that fails after stop() (the film was closed under it) doesn't pause the film: it
+// carries on from its saved state when the film is opened again.
+// A saved stop that the plan has moved on from (Jon redid a shot at Stop 2, so Claude waits for the new take) is
+// cleared; the ceiling stop holds until Raise, Carry on or Skip this one.
+import { nextMove, startDirector, moveLabel } from "./plan.js";
 import { addSpend, raise as raiseCeiling } from "./ceiling.js";
 
 const STOP_OPS = { mix: "approveMixStop", sheet: "approveSheet", oncam: "approveOnCam" };
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const viewKey = (view) => JSON.stringify(view ?? {}, (k, v) => (v instanceof Set ? [...v].sort() : v));
+
+const readAgain = async (store) => { if (typeof store.reload === "function") await store.reload(); };
 
 export function makeDirector({ store, ops, gatherView, computer, now = Date.now, log, sleep = defaultSleep, debounceMs = 500, maxWaitMs = 2000, runnerSeen = () => true }) {
   const say = async (text) => {
@@ -76,25 +82,33 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
   async function pass() {
     let move = null;
     try {
+      await readAgain(store); // the other computer may have taken the film over: then nothing is saved here
+      if (!ready()) return false;
       const view = await gatherView();
       if (!ready()) return false;
       move = nextMove(store.state, view);
       if (move.stop) {
         const need = move.stop === "ceiling" ? (move.need ?? null) : null;
+        const forId = move.stop === "ceiling" && need == null ? move.id ?? null : null;
         const d = store.state.director;
-        if (d.stop === move.stop && (d.raiseNeed ?? null) === need) return false; // already saved: a save would kick again
+        if (d.stop === move.stop && (d.raiseNeed ?? null) === need && (d.raiseFor ?? null) === forId) return false; // already saved: a save would kick again
         await store.update((s) => {
           s.director.stop = move.stop;
           s.director.raiseNeed = need;
+          s.director.raiseFor = forId;
         });
         return false;
       }
+      const held = store.state.director.stop;
+      if (held && held !== "ceiling") {
+        await store.update((s) => { if (s.director?.stop === held) s.director.stop = null; });
+      }
       if (!move.op) return false; // wait, idle or done
       const op = ops[move.op];
-      if (typeof op !== "function") throw new Error(`Claude doesn't know how to do the step "${move.op}".`);
+      if (typeof op !== "function") throw new Error(`Claude doesn't know how to do the step "${moveLabel(move)}".`);
       const key = { move: JSON.stringify(move), view: viewKey(view) };
       if (lastRun && lastRun.move === key.move && lastRun.view === key.view && lastRun.state === JSON.stringify(store.state)) {
-        await pauseWith(move.op, `Claude did "${move.op}" but nothing changed, so it stopped rather than try again.`);
+        await pauseWith(move.op, `Claude tried the step "${moveLabel(move)}" but nothing changed, so it stopped rather than try again.`);
         return false;
       }
       const cost = move.cost != null && move.cost !== 0 ? move.cost : null;
@@ -134,16 +148,41 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
     await store.update((s) => { if (s.director) s.director.paused = true; });
   }
 
+  // At an unknown cost (raiseFor), Carry on asks that cost again: its estimate is cleared so the plan re-prices it.
   async function carryOn() {
     lastRun = null;
+    let forId = null;
     await store.update((s) => {
       mine(s);
       const d = s.director;
       if (!d) return;
       d.paused = false;
       d.error = null;
-      if (d.stop === "ceiling") { d.stop = null; d.raiseNeed = null; }
+      if (d.stop === "ceiling") {
+        forId = d.raiseFor ?? null;
+        if (forId && d.estimates) {
+          for (const k of ["shots", "clips"]) {
+            if (d.estimates[k] && forId in d.estimates[k]) { const { [forId]: _, ...rest } = d.estimates[k]; d.estimates[k] = rest; }
+          }
+        }
+        d.stop = null; d.raiseNeed = null; d.raiseFor = null;
+      }
     });
+    if (forId) { try { ops.forgetEstimate?.(forId); } catch { /* best effort: the plan asks again anyway */ } }
+    carryOnKicking();
+  }
+
+  // At an unknown cost: leave that shot, clip or cue for Stop 2 (director.skipped) and carry on.
+  async function skip() {
+    await store.update((s) => {
+      mine(s);
+      const d = s.director;
+      if (!d || d.stop !== "ceiling" || !d.raiseFor) throw new Error("Claude isn't waiting on a cost.");
+      d.skipped = { ...(d.skipped ?? {}), [d.raiseFor]: now() };
+      d.stop = null; d.raiseNeed = null; d.raiseFor = null;
+      d.paused = false; d.error = null;
+    });
+    lastRun = null;
     carryOnKicking();
   }
 
@@ -152,7 +191,7 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
     await store.update((s) => {
       mine(s);
       s.director = raiseCeiling(s.director, by);
-      if (s.director.stop === "ceiling") s.director.stop = null;
+      if (s.director.stop === "ceiling") { s.director.stop = null; s.director.raiseFor = null; }
     });
     carryOnKicking();
   }
@@ -164,7 +203,9 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
     const name = STOP_OPS[kind];
     if (!name) throw new Error(`There is no stop called "${kind}".`);
     if (d.stop !== kind) throw new Error("Claude isn't waiting at that stop.");
-    if (typeof ops[name] !== "function") throw new Error(`Claude doesn't know how to do the step "${name}".`);
+    if (typeof ops[name] !== "function") throw new Error(`Claude doesn't know how to do the step "${moveLabel(name)}".`);
+    // The plan must still be at that stop (a redo started since means Claude waits for its new take first).
+    if (nextMove(store.state, await gatherView()).stop !== kind) throw new Error("Claude isn't waiting at that stop.");
     await ops[name](opts);
     await store.update((s) => {
       s.director.done[kind] = now();
@@ -173,10 +214,12 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
     carryOnKicking();
   }
 
-  // The film runs on this computer from now on: allowed while it is paused, or when its computer isn't seen.
+  // The film runs on this computer from now on: allowed only when its computer isn't seen (R13). The film is read
+  // again first, so the other computer's takes, picks and spend are kept, not overwritten from an old copy.
   async function takeOver() {
+    await readAgain(store);
     if (!store.state.director?.on) throw new Error("Claude isn't making this film.");
-    const allowed = (d) => d.runner === computer || d.paused || !runnerSeen(d.runner);
+    const allowed = (d) => d.runner === computer || !runnerSeen(d.runner);
     if (!allowed(store.state.director)) throw new Error(`Claude is running this film on ${store.state.director.runner}.`);
     await store.update((s) => {
       const d = s.director;
@@ -196,7 +239,21 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
     return running ? loop : Promise.resolve();
   }
 
-  return { start, pause, carryOn, kick, stop, approveStop, raise, takeOver };
+  return { start, pause, carryOn, skip, kick, stop, approveStop, raise, takeOver };
+}
+
+// The read-only panel on the computer that isn't running the film: every `every` ms (30 s) the film is read again
+// while another computer runs it, and onChange() is called when something changed (the app renders). Returns stop().
+export function watchReadOnly({ store, computer, onChange, every = 30000, setTimer = setInterval, clearTimer = clearInterval }) {
+  const tick = async () => {
+    const d = store.state?.director;
+    if (!d?.on || !d.runner || d.runner === computer) return;
+    const before = JSON.stringify(store.state);
+    try { await store.reload(); } catch { return; }
+    if (JSON.stringify(store.state) !== before) onChange();
+  };
+  const id = setTimer(() => tick().catch(() => {}), every);
+  return () => clearTimer(id);
 }
 
 // The director of the one open film. make(store, isCurrent) -> { d, ...extras } builds a director whose ops check

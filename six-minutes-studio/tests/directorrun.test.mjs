@@ -18,6 +18,17 @@ async function setup(director, fill = () => {}) {
   return store;
 }
 
+// Everything before Stop 1 done (one score take, so no previews): the next move is Stop 1.
+const atStop1 = (s) => {
+  s.assets = [shot()];
+  s.audio = { score: { id: "SCORE", takes: [{ n: 1, source: "elevenlabs", status: "done", file: "s1.mp3", at: 1 }], chosen: 1, approved: true, est: { credits: 5 } }, sfx: [] };
+  s.mix = {
+    voiceover: { id: "VOICEOVER", status: "done", at: 100, wav: "vo.wav", takes: [{ n: 1, status: "done" }] },
+    fit: { id: "FIT", status: "done", at: 200, file: "fit.wav", fromVoiceoverAt: 100, fromScoreTake: 1, takes: [{ n: 1, status: "done" }] },
+    mix: { id: "MIX", status: "done", at: 300, fromFitAt: 200, fromVoiceoverAt: 100, fromSfx: [], takes: [{ n: 1, status: "done" }] },
+  };
+};
+
 // A director after Stop 1 with one b-roll shot that ComfyUI can't make: the next move is a paid Higgsfield take.
 const afterStop1 = (o = {}) => ({ ...startDirector({}, { runner: ME, now: 1 }), done: { mix: 5, sheet: null, oncam: null, part2: null }, ceiling: 100, estimates: { shots: { "HF-01": 20 }, clips: {} }, library: { "HF-01": { match: null, reason: "none" } }, ...o });
 
@@ -150,7 +161,7 @@ test("raise lifts the ceiling and carries on; a bad number throws and changes no
 });
 
 test("approveStop marks the stop done and carries on", async () => {
-  const store = await setup(afterStop1({ done: { mix: null, sheet: null, oncam: null, part2: null }, ceiling: null, stop: "mix", estimatesAt: 3 }), (s) => { s.assets = [shot()]; });
+  const store = await setup(afterStop1({ done: { mix: null, sheet: null, oncam: null, part2: null }, ceiling: null, stop: "mix", estimatesAt: 3 }), atStop1);
   const calls = [];
   const ops = {
     approveMixStop: async (opts) => { calls.push(["approveMixStop", opts]); await store.update((s) => { s.director.ceiling = opts.ceiling; }); },
@@ -197,7 +208,7 @@ test("an op that resolves doing nothing runs once, then the director pauses", as
   await d.kick();
   assert.equal(calls, 1);
   assert.equal(store.state.director.paused, true);
-  assert.deepEqual(store.state.director.error, { move: "planShots", text: 'Claude did "planShots" but nothing changed, so it stopped rather than try again.', at: 777 });
+  assert.deepEqual(store.state.director.error, { move: "planShots", text: 'Claude tried the step "Shot list" but nothing changed, so it stopped rather than try again.', at: 777 });
   assert.equal(logged.length, 1);
   await d.carryOn(); // Jon carries on: one more try
   await d.kick();
@@ -248,7 +259,7 @@ test("approveStop refuses at the wrong stop or without a step", async () => {
   const calls = [];
   const { d } = make(store, { approveMixStop: async () => { calls.push("mix"); } });
   await assert.rejects(d.approveStop("mix", {}), { message: "Claude isn't waiting at that stop." });
-  await assert.rejects(d.approveStop("sheet", {}), { message: 'Claude doesn\'t know how to do the step "approveSheet".' });
+  await assert.rejects(d.approveStop("sheet", {}), { message: 'Claude doesn\'t know how to do the step "Stop 2: the contact sheet".' });
   assert.deepEqual(calls, []);
   assert.equal(store.state.director.done.sheet, null);
 });
@@ -262,7 +273,7 @@ test("carryOn at a ceiling stop clears the need", async () => {
   d.stop();
 });
 
-test("takeOver: only when the director is paused or its computer isn't seen; then it runs here", async () => {
+test("takeOver: only when the director's computer isn't seen; then it runs here", async () => {
   const fill = (s) => { s.assets = []; };
   // Running on the laptop, which is seen: refused, nothing saved.
   let store = await setup(startDirector({}, { runner: "LAPTOP", now: 1 }), fill);
@@ -280,16 +291,45 @@ test("takeOver: only when the director is paused or its computer isn't seen; the
   await m.d.kick();
   assert.deepEqual(calls, ["planShots"]);
 
-  // Paused on a laptop that is seen: allowed; it stays paused until Carry on.
+  // Paused on a laptop that is seen: refused too (the laptop may still be working on it).
   store = await setup({ ...startDirector({}, { runner: "LAPTOP", now: 1 }), paused: true }, fill);
-  const ops2 = { planShots: async () => { calls.push("again"); await store.update((s) => { s.assets = [shot()]; }); } };
-  m = make(store, ops2, { runnerSeen: () => true });
-  await m.d.takeOver();
-  assert.equal(store.state.director.runner, ME);
-  assert.equal(store.state.director.paused, true);
-  await m.d.carryOn();
-  await m.d.kick();
-  assert.deepEqual(calls, ["planShots", "again"]);
+  m = make(store, ops, { runnerSeen: () => true });
+  await assert.rejects(m.d.takeOver(), { message: "Claude is running this film on LAPTOP." });
+  assert.equal(store.state.director.runner, "LAPTOP");
+});
+
+test("takeOver reads the film again first, so the other computer's work is kept", async () => {
+  const host = new FakeHost();
+  await host.fs.mkdir(DIR);
+  const mine = await openFilm(host, DIR);
+  await mine.update((d) => { d.director = startDirector({}, { runner: "LAPTOP", now: 1 }); d.assets = []; });
+  const theirs = await openFilm(host, DIR); // the laptop's own copy, read after this one
+  await theirs.update((d) => { d.assets = [shot({ takes: [{ n: 1, status: "done", file: "a.mp4", at: 5 }] })]; d.director.spent = 40; });
+  const { d } = make(mine, {}, { runnerSeen: () => false });
+  await d.takeOver();
+  d.stop();
+  const disk = JSON.parse(await host.fs.read(DIR + "\\studio\\state.json", "utf8"));
+  assert.equal(disk.director.runner, ME);
+  assert.equal(disk.director.spent, 40);
+  assert.equal(disk.assets[0].takes.length, 1);
+});
+
+test("the executor reads the runner from disk before each pass and stops when it isn't this computer", async () => {
+  const host = new FakeHost();
+  await host.fs.mkdir(DIR);
+  const store = await openFilm(host, DIR);
+  await store.update((d) => { d.director = startDirector({}, { runner: ME, now: 1 }); d.assets = []; });
+  const laptop = await openFilm(host, DIR);
+  await laptop.update((d) => { d.director.runner = "LAPTOP"; }); // the laptop took the film over
+  const calls = [];
+  let saves = 0;
+  const update = store.update;
+  store.update = (fn) => { saves++; return update(fn); };
+  const { d } = make(store, { planShots: async () => { calls.push("planShots"); } });
+  await d.kick();
+  assert.deepEqual(calls, []);
+  assert.equal(saves, 0);
+  assert.equal(store.state.director.runner, "LAPTOP");
 });
 
 test("takeOver with no director refuses", async () => {
@@ -368,4 +408,88 @@ test("film A, then B, then A again: A's new director waits for the old one's mov
   assert.equal(most, 1);
   assert.equal(calls, 1); // the shot list was made once; a2 went on to the music
   assert.ok(stores.A.state.audio);
+});
+
+test("a saved stop is cleared when the next move is no longer that stop", async () => {
+  // At Stop 2, Jon redid HF-01: its new take is running, so Claude waits for it rather than stay at the stop.
+  const store = await setup(afterStop1({ stop: "sheet", picks: { "HF-01": { n: null, runnerUp: null, reason: null, goodEnough: true, by: "jon", at: 9 } } }),
+    (s) => { s.assets = [shot({ tool: "higgsfield", chosen: 1, takes: [{ n: 1, tool: "higgsfield", status: "running", at: 9 }] })]; });
+  const { d } = make(store, {});
+  await d.kick();
+  assert.equal(store.state.director.stop, null);
+  await assert.rejects(d.approveStop("sheet"), { message: "Claude isn't waiting at that stop." });
+});
+
+test("approveStop refuses when the plan has moved on from the saved stop", async () => {
+  const store = await setup(afterStop1({ stop: "sheet" }), (s) => { s.assets = [shot({ takes: [{ n: 1, tool: "higgsfield", status: "queued", at: 9 }], chosen: 1 })]; });
+  const calls = [];
+  const { d } = make(store, { approveSheet: async () => { calls.push("sheet"); } });
+  await assert.rejects(d.approveStop("sheet"), { message: "Claude isn't waiting at that stop." });
+  assert.deepEqual(calls, []);
+  assert.equal(store.state.director.done.sheet, null);
+});
+
+test("an unknown cost stops at the ceiling naming the shot; Carry on asks its cost again", async () => {
+  const store = await setup(afterStop1({ estimates: { shots: { "HF-01": null }, clips: {} } }), (s) => { s.assets = [shot()]; });
+  const forgot = [];
+  const calls = [];
+  const ops = {
+    forgetEstimate: (id) => { forgot.push(id); },
+    estimateOne: async (m) => { calls.push(m); await store.update((s) => { s.director.estimates.shots[m.id] = null; }); },
+  };
+  const { d } = make(store, ops);
+  await d.kick();
+  assert.equal(store.state.director.stop, "ceiling");
+  assert.equal(store.state.director.raiseNeed, null);
+  assert.equal(store.state.director.raiseFor, "HF-01");
+  await d.carryOn();
+  await d.kick();
+  assert.deepEqual(forgot, ["HF-01"]);
+  assert.deepEqual(calls, [{ op: "estimateOne", id: "HF-01" }]);
+  // Still unknown: the ceiling stop comes back for the same shot, and nothing paid ran.
+  assert.equal(store.state.director.stop, "ceiling");
+  assert.equal(store.state.director.raiseFor, "HF-01");
+  assert.equal(store.state.director.spent, 0);
+});
+
+test("Skip this one leaves the shot for Stop 2", async () => {
+  const store = await setup(afterStop1({ estimates: { shots: { "HF-01": null }, clips: {} } }), (s) => { s.assets = [shot()]; });
+  const { d } = make(store, {});
+  await assert.rejects(d.skip(), { message: "Claude isn't waiting on a cost." });
+  await d.kick();
+  await d.skip();
+  await d.kick();
+  const dir = store.state.director;
+  assert.deepEqual(dir.skipped, { "HF-01": 777 });
+  assert.equal(dir.raiseFor, null);
+  assert.equal(dir.stop, "sheet");
+  assert.equal(dir.spent, 0);
+});
+
+test("the read-only panel reads the film again every 30 s while the other computer runs it", async () => {
+  const { watchReadOnly } = await import("../js/director/run.js");
+  const host = new FakeHost();
+  await host.fs.mkdir(DIR);
+  const store = await openFilm(host, DIR);
+  await store.update((d) => { d.director = startDirector({}, { runner: "PC-1", now: 1 }); });
+  const other = await openFilm(host, DIR);
+  let tick = null, every = null, cleared = false, changes = 0;
+  const stop = watchReadOnly({ store, computer: "LAPTOP", onChange: () => { changes++; },
+    setTimer: (fn, ms) => { tick = fn; every = ms; return 1; }, clearTimer: () => { cleared = true; } });
+  assert.equal(every, 30000);
+  await tick();
+  assert.equal(changes, 0); // nothing new on disk
+  await other.update((d) => { d.director.spent = 12; });
+  await tick();
+  assert.equal(changes, 1);
+  assert.equal(store.state.director.spent, 12);
+  // This computer runs it now: no more reads.
+  let reads = 0;
+  const reload = store.reload;
+  store.reload = () => { reads++; return reload(); };
+  await store.update((d) => { d.director.runner = "LAPTOP"; });
+  await tick();
+  assert.equal(reads, 0);
+  stop();
+  assert.equal(cleared, true);
 });

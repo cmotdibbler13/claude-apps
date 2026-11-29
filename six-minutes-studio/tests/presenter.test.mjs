@@ -331,6 +331,7 @@ test("checkClipAudio: unchanged audio sets no flag", async () => {
   await mkTake(store, "TC-01", "done", { audioSig: await sigOf("AAA") });
   await checkClipAudio(ctx);
   assert.equal(store.state.assets[0].voiceoverChanged, undefined);
+  assert.equal(store.state.assets[0].checkedTake, 1); // this take was checked against the voiceover
   assert.equal(host.cuts.length, 1);
   assert.ok(host.cuts[0].some((a) => a.endsWith("\\studio\\presenter\\check_TC-01_audio.mp3")));
 });

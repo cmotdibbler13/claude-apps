@@ -7,6 +7,9 @@ import { VOICEOVER_CHANGED } from "../presenter.js";
 export const START = "Let Claude make the film";
 export const CEILING_NEEDED = "Enter the most credits to spend";
 export const RUN_HERE = "Run it here instead";
+export const GET_COSTS = "Get the costs";
+export const GETTING_COSTS = "Getting the costs…";
+export const HANDED_OVER = "Part 2 is handed over. Building the film on the desktop comes in the next version of Studio.";
 export const BADGE = { library: "From the library", higgsfield: "Higgsfield", failed: "Couldn't be made" };
 const STATUS_WORD = { done: "Done", running: "Working", waiting: "Waiting for you", todo: "To do" };
 const VIDEO = /\.(mp4|mov|webm|mkv|m4v)$/i;
@@ -15,6 +18,17 @@ const STOP_TITLE = { mix: "Stop 1: the first mix", sheet: "Stop 2: the contact s
 const cost = (n) => (Number.isFinite(n) ? String(Math.round(n * 10) / 10) : "?");
 export const startLine = (costs = {}) =>
   `Makes two scores in ElevenLabs (${cost(costs.scores)} credits) and two portraits (${cost(costs.portraits)} credits); nothing else paid until you approve the first mix.`;
+
+const live = (t) => t?.status === "queued" || t?.status === "running";
+// The first item shown at a stop with a take being made (or started: view.busyIds), or null.
+const makingOne = (items, busyIds = []) => items.find((a) => (a.takes ?? []).some(live) || busyIds.includes(a.id)) ?? null;
+// Approve at a stop, greyed while a take on it is being made (a redo Jon asked for).
+function approveRow(label, kind, items, m, actions) {
+  const making = makingOne(items, m.view?.busyIds ?? []);
+  return h("div", { class: "row" },
+    btn(label, () => { if (!making) actions.approveStop(kind); }, { disabled: !!making }),
+    making ? h("span", { class: "hist", text: `Waiting for ${making.id}'s new take` }) : null);
+}
 
 const chosenTake = (a, n) => (a.takes ?? []).find((t) => t.n === (n ?? a.chosen)) ?? null;
 const doneFile = (t) => (t?.status === "done" && t.file ? t.file : null);
@@ -72,7 +86,7 @@ function stop1(m, actions) {
       h("h4", { text: "Portraits" }),
       portraits.map((t) => h("div", { class: "dcard" }, media(t.file, actions, `portrait ${t.n}`),
         btn("Use this one", () => actions.usePortrait(t.n), { ghost: st.presenter.portraits.chosen !== t.n }))),
-      btn("Another look", () => actions.anotherLook(), { ghost: true }),
+      btn(`Another look (${cost(costs?.portraits)} credits)`, () => actions.anotherLook(), { ghost: true }),
       chosenPortrait ? null : h("p", { class: "hist", text: "Choose a portrait before you approve." })) : null,
     h("label", { class: "dceilrow" }, `Up to ${cost(est.total)} credits for pictures and on camera; ${est.unknown} cost${est.unknown === 1 ? "" : "s"} unknown `, ceilingBox),
     needCeiling,
@@ -86,7 +100,8 @@ function clipsFor(state, only) {
 
 function stop2(m, actions) {
   const d = m.state.director;
-  const rows = clipsFor(m.state, d.sheetOnly).map((a) => {
+  const shown = clipsFor(m.state, d.sheetOnly);
+  const rows = shown.map((a) => {
     const pk = d.picks?.[a.id] ?? null;
     const take = chosenTake(a, pk?.n);
     const up = pk?.runnerUp != null ? chosenTake(a, pk.runnerUp) : null;
@@ -100,31 +115,44 @@ function stop2(m, actions) {
       pk?.reason ? h("p", { class: "hist", text: `Claude: ${pk.reason}` }) : null,
       h("div", { class: "row" },
         up ? btn("Swap", () => actions.swap(a.id), { ghost: true }) : null,
-        match ? btn("Use the library clip", () => actions.useLibrary(a.id), { ghost: true }) : null),
+        match && badge !== BADGE.library ? btn("Use the library clip", () => actions.useLibrary(a.id), { ghost: true }) : null),
       noteRedo("Redo with a note", (note) => actions.redo(a.id, note)));
   });
-  return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.sheet }), h("ol", { class: "dsheet" }, rows), h("div", { class: "row" }, btn("Approve the pictures", () => actions.approveStop("sheet"))));
+  return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.sheet }), h("ol", { class: "dsheet" }, rows), approveRow("Approve the pictures", "sheet", shown, m, actions));
 }
 
 function stop3(m, actions) {
   const clips = (m.state.assets ?? []).filter((a) => a.kind === "presenter" && !a.removedAt);
   const rows = clips.map((a) => {
     const t = chosenTake(a);
+    // "In sync" only for a finished take that was checked against the voiceover (presenter.checkClipAudio).
+    const finished = t?.status === "done";
+    const sync = !finished ? null : a.voiceoverChanged ? VOICEOVER_CHANGED : a.checkedTake === t.n ? "In sync with the voiceover" : "Not checked against the voiceover yet";
     return h("li", { class: "dclip" },
       h("strong", { text: a.id }), h("blockquote", { class: "line", text: a.line ?? "" }),
       media(doneFile(t), actions, `${a.id} clip`),
-      h("p", { class: a.voiceoverChanged ? "mflag" : "hist", text: a.voiceoverChanged ? VOICEOVER_CHANGED : "In sync with the voiceover" }),
+      sync ? h("p", { class: a.voiceoverChanged ? "mflag" : "hist", text: sync }) : null,
       h("div", { class: "row" }, btn("Keep", () => actions.keep(a.id), { ghost: true }), btn("Drop (voice-over instead)", () => actions.drop(a.id), { ghost: true })),
       noteRedo("Redo with a note", (note) => actions.redo(a.id, note)));
   });
-  return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.oncam }), h("ol", { class: "dsheet" }, rows), h("div", { class: "row" }, btn("Approve on camera", () => actions.approveStop("oncam"))));
+  return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.oncam }), h("ol", { class: "dsheet" }, rows), approveRow("Approve on camera", "oncam", clips, m, actions));
 }
 
+// Over the ceiling: Raise by what is needed, or Pause. An unknown cost names what it is for (raiseFor): Carry on asks
+// its cost again, Skip this one leaves it for Stop 2.
 function ceilingStop(m, actions) {
-  const need = m.state.director.raiseNeed;
+  const { raiseNeed: need, raiseFor } = m.state.director;
+  if (Number.isFinite(need) && need > 0) {
+    return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.ceiling }),
+      h("p", { text: `The next job needs ${cost(need)} more credits.` }),
+      h("div", { class: "row" }, btn(`Raise by ${cost(need)}`, () => actions.raise(need)), btn("Pause", () => actions.pause(), { ghost: true })));
+  }
   return h("div", { class: "dstop" }, h("h3", { text: STOP_TITLE.ceiling }),
-    h("p", { text: Number.isFinite(need) && need > 0 ? `The next job needs ${cost(need)} more credits.` : "The next job's cost isn't known." }),
-    h("div", { class: "row" }, Number.isFinite(need) && need > 0 ? btn(`Raise by ${cost(need)}`, () => actions.raise(need)) : null, btn("Pause", () => actions.pause(), { ghost: true })));
+    h("p", { text: raiseFor ? `${raiseFor}'s cost isn't known.` : "The next job's cost isn't known." }),
+    h("div", { class: "row" },
+      btn("Carry on", () => actions.carryOn()),
+      raiseFor ? btn("Skip this one", () => actions.skip(), { ghost: true }) : null,
+      btn("Pause", () => actions.pause(), { ghost: true })));
 }
 
 const STOPS = { mix: stop1, sheet: stop2, oncam: stop3, ceiling: ceilingStop };
@@ -134,24 +162,34 @@ export function directorPanel(m, actions) {
   // m.uiError: the last panel press that failed (shown until the next press).
   const uiError = m.uiError ? h("p", { class: "err", text: m.uiError }) : null;
   if (!d?.on) {
+    // The start press approves the two scores and the portraits, so both costs must be known first (portraits
+    // only when the film has on-camera lines).
+    const c = m.costs ?? {};
+    const needPortraits = (m.state?.presenter?.lines ?? []).length > 0;
+    const known = Number.isFinite(c.scores) && (!needPortraits || Number.isFinite(c.portraits));
     return h("section", { class: "panel director", "aria-label": "Claude directs" },
-      h("h2", { text: "Claude directs" }), h("p", { text: startLine(m.costs) }), uiError, btn(START, () => actions.start()));
+      h("h2", { text: "Claude directs" }), h("p", { text: startLine(c) }), uiError,
+      c.getting ? h("p", { class: "hist", text: GETTING_COSTS }) : null,
+      h("div", { class: "row" },
+        btn(START, () => { if (known) actions.start(); }, { disabled: !known }),
+        !known && !c.getting ? btn(GET_COSTS, () => actions.getCosts(), { ghost: true }) : null));
   }
   const mine = !d.runner || d.runner === m.thisComputer;
   const head = [h("h2", { text: "Claude directs" })];
   if (d.error?.text) head.push(h("p", { class: "err", text: d.error.text }));
   if (uiError) head.push(uiError);
   if (!mine) {
-    const away = d.paused || !m.runnerSeen;
+    const away = !m.runnerSeen; // never while that computer is seen, even paused (R13)
     return h("section", { class: "panel director readonly", "aria-label": "Claude directs" }, ...head,
       h("p", { text: `Claude is running this film on ${d.runner}.` }),
       d.stop ? h("p", { class: "hist", text: `Waiting for you: ${STOP_TITLE[d.stop]}.` }) : null,
       stepList(m.steps ?? []),
       away ? btn(RUN_HERE, () => actions.takeOver()) : null);
   }
+  const over = !!d.done?.part2;
   return h("section", { class: "panel director", "aria-label": "Claude directs" }, ...head,
     h("p", { class: "hist", text: `Credits: ${cost(d.spent ?? 0)} of ${cost(d.ceiling)}` }),
-    d.paused ? btn("Carry on", () => actions.carryOn()) : btn("Pause", () => actions.pause(), { ghost: true }),
+    over ? h("p", { text: HANDED_OVER }) : d.paused ? btn("Carry on", () => actions.carryOn()) : btn("Pause", () => actions.pause(), { ghost: true }),
     stepList(m.steps ?? []),
     d.stop && STOPS[d.stop] ? STOPS[d.stop](m, actions) : null);
 }

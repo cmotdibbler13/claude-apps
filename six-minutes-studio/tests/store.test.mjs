@@ -98,3 +98,42 @@ test("a fresh film has prefs.preferComfy false, and an old state.json without pr
   const s2 = await openFilm(h, "S:\\F");
   assert.equal(!!s2.state.prefs?.preferComfy, false);
 });
+
+test("reload reads state.json again (the other computer saved it)", async () => {
+  const h = await mk();
+  const s = await openFilm(h, DIR);
+  await s.update((d) => { d.waiting = "mine"; });
+  const other = await openFilm(h, DIR); // the other computer's copy of the same film
+  await other.update((d) => { d.waiting = "theirs"; });
+  assert.equal(s.state.waiting, "mine");
+  const r = await s.reload();
+  assert.equal(r.waiting, "theirs");
+  assert.equal(s.state.waiting, "theirs");
+  assert.equal(s.state.prefs.preferComfy, false);
+});
+
+test("reload waits for a write in flight, then reads what it saved", async () => {
+  const h = await mk();
+  const s = await openFilm(h, DIR);
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { write } = h.fs;
+  h.fs.write = async (p, d) => { await gate; return write(p, d); };
+  const u = s.update((d) => { d.waiting = "saving"; });
+  const r = s.reload();
+  await new Promise((x) => setTimeout(x, 5));
+  release();
+  await u;
+  assert.equal((await r).waiting, "saving");
+  assert.equal(s.state.waiting, "saving");
+});
+
+test("a reload that can't read the file keeps what it has", async () => {
+  const h = await mk();
+  const s = await openFilm(h, DIR);
+  await s.update((d) => { d.waiting = "kept"; });
+  await h.fs.write(DIR + "\\studio\\state.json", "{ torn");
+  await s.reload();
+  assert.equal(s.state.waiting, "kept");
+  assert.equal(await h.fs.exists(DIR + "\\studio\\state.json"), true); // never moved aside by a reload
+});

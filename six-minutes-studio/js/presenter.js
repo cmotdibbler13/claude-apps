@@ -316,6 +316,7 @@ export async function checkClipAudio(ctx) {
       if (!a || a.chosen !== take) continue;
       const t = chosenTake(a);
       if (!t?.audioSig) continue;
+      a.checkedTake = take; // checked against the voiceover (Stop 3 says "In sync" only for a checked take)
       if (sameSig(t.audioSig, sig)) { delete a.voiceoverChanged; delete a.voiceoverSig; }
       else if (sameSig(a.keptSig, sig)) { delete a.voiceoverChanged; delete a.voiceoverSig; }
       else { a.voiceoverChanged = true; a.voiceoverSig = sig; }

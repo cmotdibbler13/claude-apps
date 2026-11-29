@@ -55,6 +55,23 @@ export const DIRECTOR_STEPS = [
   { key: "part2", label: "Part 2 handover" },
 ].map((s) => Object.freeze(s));
 
+// Which step each move belongs to, for the messages Jon sees (never the op's own name).
+const OP_STEP = {
+  planShots: "shots", planMusic: "music", join: "join", scoreCost: "scores", scoreTakes: "scores", pickScore: "pickScore",
+  fit: "fit", mix: "mix", previews: "previews", suggestLook: "look", portraits: "portraits", library: "library",
+  estimate: "estimates", estimateOne: "estimates", useLibrary: "pictures", take: "pictures", pick: "pictures",
+  approveSource: "pictures", sfxTake: "pictures", sfxFallback: "pictures", approveMix: "remix", clipTake: "clips",
+  clipCheck: "clipCheck", shotForLine: "dropped", part2: "part2", approveMixStop: "stop1", approveSheet: "stop2",
+  approveOnCam: "stop3",
+};
+// "Pictures and sound effects (HF-07)": the step a move is part of, and what it was for.
+export function moveLabel(move) {
+  const op = typeof move === "string" ? move : move?.op;
+  const label = DIRECTOR_STEPS.find((s) => s.key === OP_STEP[op])?.label ?? "that step";
+  const id = typeof move === "object" ? move?.id ?? move?.lineId : null;
+  return id ? `${label} (${id})` : label;
+}
+
 export function startDirector(state, { runner, now }) {
   // Jon's own picks are kept: anything he chose by hand wins over the director, even across a restart.
   const jon = Object.fromEntries(Object.entries(state?.director?.picks ?? {}).filter(([, p]) => p?.by === "jon"));
@@ -62,9 +79,11 @@ export function startDirector(state, { runner, now }) {
     on: true, paused: false, runner, startedAt: now,
     stop: null,
     done: { mix: null, sheet: null, oncam: null, part2: null },
-    ceiling: null, spent: 0, raiseNeed: null,
+    ceiling: null, spent: 0, raiseNeed: null, raiseFor: null,
     estimates: { shots: {}, clips: {} },
     picks: jon,
+    // Shots Jon switched to another tool by hand (Review's card): the director makes their takes with that tool.
+    toolBy: Object.fromEntries(Object.entries(state?.director?.toolBy ?? {}).filter(([, by]) => by === "jon")),
     library: {},
     previews: {},
     previewsFor: null,
@@ -73,6 +92,8 @@ export function startDirector(state, { runner, now }) {
     error: null,
     clipCheckedAt: null,
     estimatesAt: null,
+    skipped: {}, // [id]: at, left for Stop 2 by Jon at an unknown-cost stop (Skip this one)
+    dropped: [], // { lineId, line, lineIndex, at }: on-camera lines Jon dropped at Stop 3
   };
 }
 
@@ -89,9 +110,9 @@ const laneOf = (tool) => (GPU.has(tool) ? "gpu" : "connector");
 const waitJon = (text) => ({ wait: text, forJon: true });
 const strip = (m) => { if (m && "forJon" in m) { const { forJon, ...rest } = m; return rest; } return m; };
 
-// A paid move goes ahead only with a known cost inside the ceiling.
+// A paid move goes ahead only with a known cost inside the ceiling. An unknown cost names what it is for (id).
 function paid(c, move, cost) {
-  if (!Number.isFinite(cost)) return { stop: "ceiling", need: null };
+  if (!Number.isFinite(cost)) return { stop: "ceiling", need: null, id: move.id ?? null };
   if (!Number.isFinite(c.d.ceiling)) return { stop: "ceiling", need: cost };
   const over = (c.d.spent ?? 0) + cost - c.d.ceiling;
   if (!Number.isFinite(over)) return { stop: "ceiling", need: cost };
@@ -113,11 +134,28 @@ const busyResult = (h, what) => {
   return { busy: true, lane: laneOf(t?.tool ?? t?.source ?? h.tool ?? h.source), wait: `Waiting for ${what}${t ? ` take ${t.n}` : ""}` };
 };
 
+// Settled by Jon: approved, chosen by him, or skipped at an unknown cost. A take he asked for (a redo) that is still
+// being made is waited for, never taken as settled.
+function jonSettled(x, c) {
+  if (x.approved) return SETTLED;
+  const jon = c.d.picks?.[x.id]?.by === "jon";
+  if ((jon || c.d.skipped?.[x.id]) && busy(x, c)) return busyResult(x, x.id);
+  if (jon || c.d.skipped?.[x.id]) return SETTLED;
+  return null;
+}
+// A paid take's cost from the estimates: asked again first when it isn't there (Carry on at an unknown cost).
+const priced = (c, kind, x, move, lane) => {
+  const est = c.d.estimates?.[kind] ?? {};
+  if (!Object.prototype.hasOwnProperty.call(est, x.id)) return { move: { op: "estimateOne", id: x.id } };
+  return { move, cost: est[x.id] ?? null, lane };
+};
+
 // The next step for one picture: { move } | { busy, lane, wait } | SETTLED | BLOCKED (its drawing is not ready).
 function pictureNext(a, c) {
+  const settled = jonSettled(a, c);
+  if (settled) return settled;
   // A library match is used, never remade (R8); anything after that is Jon's, at the contact sheet.
   if (c.d.library?.[a.id]?.match) return (a.takes ?? []).length ? SETTLED : { move: { op: "useLibrary", id: a.id } };
-  if (a.approved || c.d.picks?.[a.id]?.by === "jon") return SETTLED;
   if (busy(a, c)) return busyResult(a, a.id);
   const takes = a.takes ?? [];
   if (a.kind === "blender" || a.kind === "animated") {
@@ -133,7 +171,10 @@ function pictureNext(a, c) {
     }
     if (a.kind === "blender") return { move: { op: "take", id: a.id, tool: "blender", paid: false, cost: 0 }, lane: "gpu" };
   }
-  const comfyOk = !!c.view.comfy?.[COMFY_FLAG[a.kind]];
+  // A tool Jon chose by hand is kept: only that tool's takes are made.
+  const jonTool = c.d.toolBy?.[a.id] === "jon" ? a.tool : null;
+  const comfyOk = !!c.view.comfy?.[COMFY_FLAG[a.kind]] && (!jonTool || jonTool === "comfyui");
+  const hfOk = !jonTool || jonTool === "higgsfield";
   const comfyN = takes.filter((t) => t.tool === "comfyui").length; // failed ones count as used attempts
   const hfN = takes.filter((t) => t.tool === "higgsfield").length;
   const done = doneTakes(a);
@@ -142,16 +183,17 @@ function pictureNext(a, c) {
   if (comfyOk && comfyN < 2) return { move: { op: "take", id: a.id, tool: "comfyui", paid: false, cost: 0 }, lane: "gpu" };
   if (hfN === 0 && done.length) {
     if (!picked) return { move: { op: "pick", id: a.id } };
-    if (pick.goodEnough) return SETTLED;
+    if (pick.goodEnough || !hfOk) return SETTLED;
   }
-  if (a.kind === "animated") return SETTLED; // no Higgsfield fallback for animated versions
-  if (hfN < 2) return { move: { op: "take", id: a.id, tool: "higgsfield", paid: true }, cost: c.d.estimates?.shots?.[a.id] ?? null, lane: "connector" };
+  if (a.kind === "animated" || !hfOk) return SETTLED; // no Higgsfield fallback for animated versions
+  if (hfN < 2) return priced(c, "shots", a, { op: "take", id: a.id, tool: "higgsfield", paid: true }, "connector");
   if (done.length && !picked) return { move: { op: "pick", id: a.id } };
   return SETTLED; // done, or couldn't be made (no done take): left for the contact sheet
 }
 
 function sfxNext(x, c) {
-  if (x.approved || c.d.picks?.[x.id]?.by === "jon") return SETTLED;
+  const settled = jonSettled(x, c);
+  if (settled) return settled;
   if (busy(x, c)) return busyResult(x, x.id);
   const takes = x.takes ?? [];
   const sa = takes.filter((t) => t.source === "stableaudio");
@@ -267,7 +309,12 @@ const CHECKS = {
     return mixStep(c) ?? (c.state.mix.mix.approved ? null : { op: "approveMix" });
   },
   clips: (c) => walk(c, clips(c.state).map((a) => [a, clipNext])),
-  clipCheck: (c) => (c.d.clipCheckedAt ? null : { op: "clipCheck" }),
+  // Checked once after the clips, and again when a clip has a newer finished take (a redo at Stop 3).
+  clipCheck: (c) => {
+    const at = c.d.clipCheckedAt;
+    const newer = clips(c.state).some((a) => (a.takes ?? []).some((t) => t.n === a.chosen && t.status === "done" && (t.at ?? 0) > at));
+    return at && !newer ? null : { op: "clipCheck" };
+  },
   stop3: (c) => (c.d.done?.oncam ? null : { stop: "oncam" }),
   dropped: (c) => {
     const lines = droppedLines(c.state, c.d);
@@ -285,23 +332,29 @@ const CHECKS = {
 };
 
 function clipNext(a, c) {
-  if (a.approved || c.d.picks?.[a.id]?.by === "jon") return SETTLED;
+  const settled = jonSettled(a, c);
+  if (settled) return settled;
   if (busy(a, c)) return busyResult(a, a.id);
   if ((a.takes ?? []).length) return SETTLED; // one take per clip
   const lock = clipLock(a, c.state, c.view.transcript, c.view.transcriptAt);
   if (lock === TOO_LONG) return SETTLED; // left for Stop 3
   if (lock) return { waitJon: `${a.id}: ${lock}` };
-  return { move: { op: "clipTake", id: a.id }, cost: c.d.estimates?.clips?.[a.id] ?? null, lane: "connector" };
+  return priced(c, "clips", a, { op: "clipTake", id: a.id }, "connector");
 }
 
-// On-camera lines Jon dropped since the contact sheet was last approved: their clip went to state.removed and the
-// line is not on camera again.
-function droppedLines(state, d) {
+// On-camera lines Jon dropped since the contact sheet was last approved, and not on camera again: the drops the
+// director recorded (director.dropped, also for a clip with no takes, which leaves nothing in state.removed), and
+// clips with takes that went to state.removed.
+export function droppedLines(state, d) {
   const since = d.done?.sheet;
   if (since == null) return [];
   const onCam = new Set(liveAssets(state).filter((a) => a.kind === "presenter").map((a) => a.lineId));
   const seen = new Set();
-  return (state.removed ?? []).filter((r) => {
+  const all = [
+    ...(d.dropped ?? []).map((x) => ({ ...x, kind: "presenter", removedAt: x.at })),
+    ...(state.removed ?? []),
+  ];
+  return all.filter((r) => {
     if (r.kind !== "presenter" || !(r.removedAt > since) || onCam.has(r.lineId) || seen.has(r.lineId)) return false;
     seen.add(r.lineId);
     return true;
@@ -315,7 +368,7 @@ export function nextMove(state, view) {
   const d = state?.director;
   if (!d?.on || d.paused) return { idle: true };
   // A ceiling stop (the director's own, or a redo Jon asked for over the ceiling) holds until raise() or carryOn().
-  if (d.stop === "ceiling") return { stop: "ceiling", need: d.raiseNeed ?? null };
+  if (d.stop === "ceiling") return { stop: "ceiling", need: d.raiseNeed ?? null, ...(d.raiseFor ? { id: d.raiseFor } : {}) };
   const c = ctxOf(state, view);
   for (const s of stepsFor(state)) {
     const m = CHECKS[s.key](c);

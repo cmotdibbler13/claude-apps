@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nextMove, startDirector, stepStatus, DIRECTOR_STEPS } from "../js/director/plan.js";
+import { nextMove, startDirector, stepStatus, DIRECTOR_STEPS, moveLabel } from "../js/director/plan.js";
 
 // ---- builders ----
 const take = (n, o = {}) => ({ n, tool: "comfyui", status: "done", file: `t${n}.mp4`, at: n, ...o });
@@ -207,7 +207,7 @@ test("unknown cost stops", () => {
   s.director.estimates.shots["HF-01"] = null;
   s.assets[0].takes = [take(1), take(2)];
   s.director.picks["HF-01"] = { n: 2, runnerUp: 1, reason: "x", goodEnough: false, by: "claude", at: 10 };
-  assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: null });
+  assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: null, id: "HF-01" });
 });
 
 test("Jon's choice wins", () => {
@@ -345,7 +345,7 @@ test("sound effects: Stable Audio, then ElevenLabs", () => {
   assert.deepEqual(nextMove(s, view({ sfxCost: { "SFX-01": 4 } })), { op: "sfxFallback", id: "SFX-01", cost: 4 });
   s.audio.sfx[0].takes = [{ n: 1, source: "stableaudio", status: "done", file: "w.wav", quiet: true }];
   assert.deepEqual(nextMove(s, view({ sfxCost: { "SFX-01": 4 } })), { op: "sfxFallback", id: "SFX-01", cost: 4 });
-  assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: null });
+  assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: null, id: "SFX-01" });
   s.audio.sfx[0].takes.push({ n: 2, source: "elevenlabs", status: "failed" });
   assert.deepEqual(nextMove(s, view()), { stop: "sheet" });
   s.audio.sfx[0].takes = [{ n: 1, source: "stableaudio", status: "done", file: "w.wav", quiet: false }];
@@ -525,4 +525,85 @@ test("a ceiling stop holds until it is raised or carried on from", () => {
   assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: null });
   s.director.stop = null;
   assert.notDeepEqual(nextMove(s, view()).stop, "ceiling");
+});
+
+// ---- final review fixes ----
+test("a shot with no estimate has its cost asked first; a clip too", () => {
+  const s = afterStop1();
+  delete s.director.estimates.shots["HF-01"];
+  s.assets[0].takes = [take(1), take(2)];
+  s.director.picks["HF-01"] = { n: 2, runnerUp: 1, reason: "x", goodEnough: false, by: "claude", at: 10 };
+  assert.deepEqual(nextMove(s, view()), { op: "estimateOne", id: "HF-01" });
+  s.director.estimates.shots["HF-01"] = 20;
+  assert.deepEqual(nextMove(s, view()), { op: "take", id: "HF-01", tool: "higgsfield", paid: true, cost: 20 });
+
+  const c = onCamFilm();
+  c.director.done.sheet = 600;
+  c.director.estimates.clips = {};
+  assert.deepEqual(nextMove(c, view({ transcriptAt: 100 })), { op: "estimateOne", id: "TC-01" });
+});
+
+test("a shot skipped at an unknown cost is left for Stop 2", () => {
+  const s = afterStop1({ dir: { skipped: { "HF-01": 9 } } });
+  s.director.estimates.shots["HF-01"] = null;
+  s.assets[0].takes = [take(1), take(2)];
+  s.director.picks["HF-01"] = { n: 2, runnerUp: 1, reason: "x", goodEnough: false, by: "claude", at: 10 };
+  assert.deepEqual(nextMove(s, view()), { stop: "sheet" });
+});
+
+test("a held ceiling stop names what it waits on", () => {
+  const s = afterStop1({ dir: { stop: "ceiling", raiseNeed: null, raiseFor: "HF-01" } });
+  assert.deepEqual(nextMove(s, view()), { stop: "ceiling", need: null, id: "HF-01" });
+});
+
+test("a Jon-picked shot whose new take is running is waited for, not settled", () => {
+  const s = afterStop1();
+  s.assets[0].takes = [take(1), take(2), take(3, { tool: "higgsfield", status: "running", at: 40 })];
+  s.assets[0].chosen = 3;
+  s.director.picks["HF-01"] = { n: null, runnerUp: null, reason: null, goodEnough: true, by: "jon", at: 40 };
+  assert.equal(nextMove(s, view()).wait, "Waiting for HF-01 take 3");
+  s.assets[0].takes[2].status = "done";
+  assert.deepEqual(nextMove(s, view()), { stop: "sheet" });
+});
+
+test("a clip Jon redid at Stop 3 is waited for, then checked again before Stop 3", () => {
+  const c = afterStop1({ assets: [clip({ chosen: 2, takes: [take(1, { tool: "higgsfield", at: 10 }), take(2, { tool: "higgsfield", status: "queued", at: 700 })] })],
+    presenter: { look: { outfit: "a", set: "b" }, portraits: { takes: [take(1), take(2)], chosen: 1, approved: true } },
+    dir: { done: { mix: 500, sheet: 600, oncam: null, part2: null }, clipCheckedAt: 650, picks: { "TC-01": { n: null, by: "jon", at: 700 } } } });
+  c.mix.mix.fromSfx = [];
+  assert.match(nextMove(c, view()).wait ?? "", /TC-01 take 2/);
+  c.assets[0].takes[1].status = "done";
+  assert.deepEqual(nextMove(c, view()), { op: "clipCheck" });
+  c.director.clipCheckedAt = 800;
+  assert.deepEqual(nextMove(c, view()), { stop: "oncam" });
+});
+
+test("a tool Jon chose by hand is kept", () => {
+  // Jon switched HF-01 to Higgsfield: no ComfyUI takes, straight to a paid one.
+  const s = afterStop1({ dir: { toolBy: { "HF-01": "jon" } } });
+  s.assets[0].tool = "higgsfield";
+  assert.deepEqual(nextMove(s, view()), { op: "take", id: "HF-01", tool: "higgsfield", paid: true, cost: 20 });
+  // Jon kept it on ComfyUI: two ComfyUI takes and a pick, never a Higgsfield fallback.
+  const t = afterStop1({ dir: { toolBy: { "HF-01": "jon" } } });
+  t.assets[0].takes = [take(1), take(2)];
+  t.director.picks["HF-01"] = { n: 2, runnerUp: 1, reason: "x", goodEnough: false, by: "claude", at: 10 };
+  assert.deepEqual(nextMove(t, view()), { stop: "sheet" });
+  assert.deepEqual(startDirector({ director: { toolBy: { "HF-01": "jon" } } }, { runner: "X", now: 1 }).toolBy, { "HF-01": "jon" });
+});
+
+test("a dropped clip with no takes gets a shot for its line", () => {
+  const s = afterStop1({ presenter: { look: { outfit: "a", set: "b" }, portraits: { takes: [take(1), take(2)], chosen: 1, approved: true }, lines: [] },
+    dir: { done: { mix: 500, sheet: 600, oncam: 700, part2: null }, clipCheckedAt: 650,
+      dropped: [{ lineId: "05", line: "I came here to see it for myself.", lineIndex: 4, at: 690 }] } });
+  s.assets[0].takes = [take(1), take(2)];
+  s.assets[0].approved = true;
+  s.mix.mix.fromSfx = [];
+  assert.deepEqual(nextMove(s, view()), { op: "shotForLine", lineId: "05" });
+});
+
+test("moves are named by their step", () => {
+  assert.equal(moveLabel({ op: "planShots" }), "Shot list");
+  assert.equal(moveLabel({ op: "take", id: "HF-07" }), "Pictures and sound effects (HF-07)");
+  assert.equal(moveLabel("approveSheet"), "Stop 2: the contact sheet");
+  assert.equal(moveLabel({ op: "nonsense" }), "that step");
 });

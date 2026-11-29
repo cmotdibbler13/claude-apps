@@ -43,7 +43,7 @@ import { makeStemFitRunner, listExports } from "./tools/stemfit.js";
 import { makeMixdownRunner } from "./tools/mixdown.js";
 import { startFit, startMix, useStemRemixerExport, approveMix, parseCsv, openFitInStemRemixer, stemExportDir, pastedPath, goodFrame, joinStale } from "./mixplan.js";
 import { canSendImages } from "./images.js";
-import { makeDirector, makeDirectorSlot } from "./director/run.js";
+import { makeDirector, makeDirectorSlot, watchReadOnly } from "./director/run.js";
 import { makeOps } from "./director/ops.js";
 import { stepStatus } from "./director/plan.js";
 import { mountProbe, saveRoot } from "./ui/probe.js";
@@ -1203,12 +1203,19 @@ const directors = makeDirectorSlot((store, isCurrent) => {
   const d = makeDirector({ store, ops, gatherView: () => gatherView(store, ops), computer: app.computer, now: () => app.host.now(), runnerSeen });
   return { d, ops, isCurrent };
 });
+// On the computer that isn't running the film, its panel is read-only: the film is read again about every 30 s
+// (the other computer saves it), so the steps and stops shown keep up (R13).
+let stopReadOnly = () => {};
 function openDirector(store) {
   app.director = directors.open(store);
   app.director.started.then(() => render());
+  stopReadOnly();
+  stopReadOnly = watchReadOnly({ store, computer: app.computer, onChange: () => { if (app.store === store) render(); } });
 }
 function closeDirector() {
   app.director = null;
+  stopReadOnly();
+  stopReadOnly = () => {};
   directors.close().catch((e) => console.error(e));
 }
 function kickDirector() {
@@ -1250,14 +1257,48 @@ function directorModelNow() {
   if (!st || !app.director) return null;
   const r = app.review;
   const view = r.dview ?? { busyIds: new Set() };
-  const score = st.audio?.score?.est?.credits;
-  const portrait = estimatesView().portrait;
   return {
     state: st, steps: st.director?.on ? stepStatus(st, view) : [],
     view: { comfy: view.comfy ?? null, busyIds: [...(view.busyIds ?? [])].sort() },
     thisComputer: app.computer, runnerSeen: runnerSeen(st.director?.runner), uiError: r.directorError ?? null,
-    costs: { scores: Number.isFinite(score) ? score * 2 : null, portraits: Number.isFinite(portrait) ? portrait * 2 : null },
+    costs: { ...startCosts(st), getting: !!r.gettingCosts },
   };
+}
+
+// What the start press approves: two score takes and two portraits. A music plan with no score costs nothing.
+function startCosts(st) {
+  const score = st.audio?.score?.est?.credits;
+  const portrait = estimatesView().portrait;
+  const noScore = !!st.audio && !st.audio.score;
+  return { scores: noScore ? 0 : Number.isFinite(score) ? score * 2 : null, portraits: Number.isFinite(portrait) ? portrait * 2 : null };
+}
+const needPortraits = (st) => (st?.presenter?.lines ?? []).length > 0;
+const startCostsKnown = (st) => { const c = startCosts(st); return Number.isFinite(c.scores) && (!needPortraits(st) || Number.isFinite(c.portraits)); };
+
+// The portrait's cost for the current look: asked (free) and waited for, up to a minute.
+async function portraitCostNow() {
+  if (!app.host?.mcp) return estimatesView().portrait;
+  const t0 = Date.now();
+  askEstimates();
+  while (estimatesView().portrait === undefined && Date.now() - t0 < 60000) await new Promise((res) => setTimeout(res, 250));
+  return estimatesView().portrait;
+}
+
+// Get the costs (before the start press): the free steps that price the two scores and the two portraits — the
+// music plan and the look when there are none yet (Claude's own first steps), and the two estimates.
+async function getStartCosts({ ops, store }) {
+  const r = app.review;
+  r.gettingCosts = true; render();
+  try {
+    if (!store.state.audio) await ops.planMusic();
+    const sc = store.state.audio?.score;
+    if (sc && !Number.isFinite(sc.est?.credits)) { try { await ops.scoreCost(); } catch (e) { console.error(e); } }
+    if (needPortraits(store.state)) {
+      if (!store.state.presenter?.look) await ops.suggestLook();
+      await portraitCostNow();
+    }
+  } finally { r.gettingCosts = false; }
+  if (!startCostsKnown(store.state)) throw new Error("Couldn't get the costs of the scores and the portraits. Press Get the costs to try again.");
 }
 
 // Jon's own choice on a card: the director never overrides it. Nothing to mark when Claude isn't making the film.
@@ -1280,7 +1321,14 @@ function directorAction(fn) {
 }
 
 const directorActions = {
-  start: directorAction(async ({ d }) => { userStarted(); await d.start(); }),
+  // The start press approves the scores and portraits: never at an unknown cost (Get the costs first).
+  start: directorAction(async ({ d, store }) => {
+    if (!store.state.director?.on && !startCostsKnown(store.state)) throw new Error("Get the costs first: the start press approves them.");
+    userStarted();
+    await d.start();
+  }),
+  getCosts: directorAction((cur) => getStartCosts(cur)),
+  skip: directorAction(({ d }) => d.skip()),
   pause: directorAction(({ d }) => d.pause()),
   carryOn: directorAction(({ d }) => d.carryOn()),
   raise: directorAction(({ d }, by) => d.raise(by)),
@@ -1290,7 +1338,14 @@ const directorActions = {
   usePortrait: directorAction(async ({ ops }, n) => { await ops.usePortrait(n); forgetClipEstimates(); }),
   // Two more portraits cost credits: like Make portraits, an unknown cost asks for a second press.
   anotherLook: directorAction(async ({ ops }) => {
-    if (!paid("ANOTHER-LOOK", estimatesView().portrait)) return;
+    const est = estimatesView().portrait;
+    if (!paid("ANOTHER-LOOK", est)) {
+      // Said in the panel, never silently: an unknown cost asks for a second press; one still being asked, a wait.
+      if (est === undefined) askEstimates();
+      throw new Error(app.review.oc.confirm === "ANOTHER-LOOK"
+        ? "The cost of two more portraits isn't known. Press Another look again to make them anyway."
+        : "Getting the cost of two more portraits. Press Another look again in a moment.");
+    }
     userStarted();
     await ops.anotherLook();
   }),
@@ -1318,6 +1373,13 @@ const directorActions = {
     }
     if (error) throw error;
     if (!ok) throw new Error(app.review.cardErrors.get(id) ?? `${id} wasn't redone.`);
+    // The card's own cost check held the take back (its clip cost isn't known): said here, never silently.
+    if (takes() === before) {
+      if (app.review.oc.confirm !== id) askEstimates();
+      throw new Error(app.review.oc.confirm === id
+        ? `${id}'s cost isn't known. Press Redo with a note again to make it anyway.`
+        : `${id}'s cost is still being worked out. Press Redo with a note again in a moment.`);
+    }
   }),
   useLibrary: directorAction(({ ops }, id) => ops.useLibraryByHand(id)),
   keep: directorAction(({ ops }, id) => ops.keep(id)),
@@ -1621,7 +1683,11 @@ const reviewActions = {
     try { await removeVersion(ctx(), id); } finally { if (app.review.removeFor === id) app.review.removeFor = null; }
   }),
   // Through cardAction so the per-shot pending guard also covers a take being prepared.
-  setTool: cardAction((id, tool) => setTool(ctx(), id, tool)),
+  // A tool Jon switches by hand is his: the director makes this shot's takes with it (director.toolBy).
+  setTool: cardAction(async (id, tool) => {
+    await setTool(ctx(), id, tool);
+    try { if (app.director?.store === app.store) await app.director.ops.markTool(id); } catch (e) { console.error(e); }
+  }),
   // Ignored while any card action or the shot list is in flight; resolves true once saved.
   async setPreferComfy(on) {
     const r = app.review;

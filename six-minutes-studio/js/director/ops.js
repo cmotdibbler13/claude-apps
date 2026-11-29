@@ -43,6 +43,7 @@ const chosenDone = (h) => (h?.takes ?? []).some((t) => t.n === h.chosen && t.sta
 const MEASURES = ["lengthS", "meanDb", "peakDb"];
 // A video take's length when it wasn't saved: Studio's clips are about five seconds.
 const CLIP_S = 5;
+const TOOL_NAME = { higgsfield: "Higgsfield", comfyui: "ComfyUI" };
 const NO_LIBRARY = "Couldn't read the B-roll library, so new pictures are made.";
 
 export function makeOps(deps) {
@@ -152,6 +153,26 @@ export function makeOps(deps) {
     // The two portraits were approved by the start press.
     portraits: () => fns.startPortraits(c()),
 
+    // One shot's or clip's cost, asked again (Carry on at an unknown cost, or one added after the estimates): saved
+    // as the number, or null when it can't be had, so the plan moves on either way.
+    async estimateOne({ id }) {
+      const ctx = c();
+      const a = need(ctx, id);
+      const kind = a.kind === "presenter" ? "clips" : "shots";
+      let cost = null;
+      try {
+        const est = await fns.estimateAll(deps.estimate, { assets: [a], director: { library: {} } }, { settings: ctx.settings ?? {}, transcript: ctx.transcript ?? null });
+        cost = est?.[kind]?.[id] ?? null;
+      } catch { cost = null; }
+      await dir(ctx, (d) => {
+        const e = d.estimates ?? {};
+        d.estimates = { shots: { ...(e.shots ?? {}) }, clips: { ...(e.clips ?? {}) } };
+        d.estimates[kind][id] = Number.isFinite(cost) ? cost : null;
+      });
+    },
+    // Carry on at a cue's unknown cost: its failed estimate is asked again.
+    forgetEstimate: (id) => { estFailed.delete(id); },
+
     async estimate() {
       const ctx = c();
       const est = await fns.estimateAll(deps.estimate, ctx.store.state, { settings: ctx.settings ?? {}, transcript: ctx.transcript ?? null });
@@ -178,10 +199,14 @@ export function makeOps(deps) {
       await dir(ctx, (d) => { setPick(d, id, { n: take.n, runnerUp: null, reason: lib.reason, goodEnough: true, by, at }); });
     },
 
+    // A tool Jon switched by hand (director.toolBy) is never switched back.
     async take({ id, tool }) {
       const ctx = c();
       const a = need(ctx, id);
-      if (a.tool !== tool && (a.kind === "broll" || a.kind === "lineart")) await fns.setTool(ctx, id, tool);
+      if (a.tool !== tool && (a.kind === "broll" || a.kind === "lineart")) {
+        if (ctx.store.state.director?.toolBy?.[id] === "jon") throw new Error(`${id} is set to ${TOOL_NAME[a.tool] ?? a.tool} by you, so Claude leaves it.`);
+        await fns.setTool(ctx, id, tool);
+      }
       await fns.startTake(ctx, id);
     },
 
@@ -243,7 +268,8 @@ export function makeOps(deps) {
     // A line Jon dropped from camera at Stop 3 gets one new shot, estimated, for the mini contact sheet.
     async shotForLine({ lineId }) {
       const ctx = c();
-      const r = [...(ctx.store.state.removed ?? [])].reverse().find((x) => x.kind === "presenter" && x.lineId === lineId);
+      const r = [...(ctx.store.state.director?.dropped ?? [])].reverse().find((x) => x.lineId === lineId)
+        ?? [...(ctx.store.state.removed ?? [])].reverse().find((x) => x.kind === "presenter" && x.lineId === lineId);
       if (!r) throw new Error(`Line ${lineId} isn't one dropped from camera.`);
       const { scriptText } = await deps.filmTexts();
       const a = await fns.addShotForLine(ctx.host, ctx.store, { lineId, line: r.line, lineIndex: r.lineIndex, scriptText: scriptText ?? "" });
@@ -344,6 +370,15 @@ export function makeOps(deps) {
       if (a.kind !== "presenter") throw new Error(`${id} isn't an on-camera clip.`);
       const ids = (ctx.store.state.presenter?.lines ?? []).map((l) => l.id).filter((x) => x !== a.lineId);
       await fns.setCameraLines(ctx, ids);
+      // Recorded here: a clip with no takes leaves nothing in state.removed, and its line still needs a shot.
+      const at = ctx.host.now();
+      await dir(ctx, (d) => { d.dropped = [...(d.dropped ?? []), { lineId: a.lineId, line: a.line ?? "", lineIndex: a.lineIndex ?? null, at }]; });
+    },
+    // Jon switched a shot's tool on its Review card: the director's takes use that tool from now on.
+    async markTool(id) {
+      const ctx = c();
+      if (!ctx.store.state.director) return;
+      await dir(ctx, (d) => { d.toolBy = { ...(d.toolBy ?? {}), [id]: "jon" }; });
     },
 
     // A new take Jon asks for at a stop while Claude makes the film: a Higgsfield one is priced from the director's
@@ -358,12 +393,15 @@ export function makeOps(deps) {
       const free = { go: true, cost: 0, refund: async () => {} };
       if (!d?.on || a.tool !== "higgsfield") return free;
       if (deps.computer && d.runner && d.runner !== deps.computer) throw new Error(`Claude is running this film on ${d.runner}.`);
-      const cost = a.kind === "presenter" ? d.estimates?.clips?.[id] : d.estimates?.shots?.[id];
+      const kind = a.kind === "presenter" ? "clips" : "shots";
+      // A cost not asked yet (or cleared by Carry on) is asked now; asking is free.
+      if (!Object.prototype.hasOwnProperty.call(d.estimates?.[kind] ?? {}, id)) await ops.estimateOne({ id });
+      const cost = ctx.store.state.director?.estimates?.[kind]?.[id];
       const known = Number.isFinite(cost);
       const over = known && Number.isFinite(d.ceiling) ? (d.spent ?? 0) + cost - d.ceiling : NaN;
       if (!(over <= 0)) {
         const more = !known ? null : Number.isFinite(over) ? over : cost;
-        await dir(ctx, (x) => { x.stop = "ceiling"; x.raiseNeed = more; });
+        await dir(ctx, (x) => { x.stop = "ceiling"; x.raiseNeed = more; x.raiseFor = known ? null : id; });
         return { go: false, cost: null, refund: async () => {},
           why: known ? `That take needs ${Math.round(more * 10) / 10} more credits than the ceiling allows. Raise it to make the take.` : "That take's cost isn't known, so it wasn't made." };
       }
