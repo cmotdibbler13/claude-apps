@@ -1,6 +1,7 @@
 // "Choose presenter photos": copy the pictures Jon picks into <root>\Presenter photos\ and list them in
 // .studio-settings.json (presenter.photos). Nothing is overwritten: a picture with the same name gets _2, _3…
 import { join } from "./paths.js";
+import { writeSettings } from "./computer.js";
 
 export const PHOTO_DIR = "Presenter photos";
 const OK_EXT = /\.(png|jpe?g|webp)$/i;
@@ -34,6 +35,8 @@ export async function savePresenterPhotos(host, root, files) {
     paths.push(p);
   }
   settings.presenter = { ...(isObj(settings.presenter) ? settings.presenter : {}), photos: paths };
-  await host.fs.write(file, JSON.stringify(settings, null, 2) + "\n", "utf8");
+  // Temp file then rename (as every other settings save): a server that marks dot-files hidden refuses a
+  // straight overwrite with EPERM. The old file is copied aside first, at most once a day.
+  await writeSettings(host, root, settings);
   return paths;
 }
