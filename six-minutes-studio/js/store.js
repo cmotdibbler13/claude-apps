@@ -53,6 +53,23 @@ export async function openFilm(host, dir) {
     return p;
   };
 
+  // Reads state.json again: the other computer may have saved the film since (the director's read-only panel, a
+  // takeover, the executor's runner check). It waits behind any write in flight, so it never reads half way through
+  // this store's own save. A file it can't read leaves the state as it is (openFilm alone moves a bad file aside).
+  store.reload = () => {
+    const run = async () => {
+      let next;
+      try { next = JSON.parse(await host.fs.read(file, "utf8")); } catch { return store.state; }
+      if (!next || typeof next !== "object" || Array.isArray(next)) return store.state;
+      next.prefs = { ...next.prefs, preferComfy: !!next.prefs?.preferComfy };
+      store.state = next;
+      return next;
+    };
+    const p = chain.then(run);
+    chain = p.catch(() => {});
+    return p;
+  };
+
   store.log = log;
 
   store.readLog = async (limit = 50) => {

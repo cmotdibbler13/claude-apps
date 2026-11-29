@@ -523,3 +523,22 @@ test("a film already in the library keeps its catalogue name, slug and table", a
   assert.ok(text.indexOf("| BR-021 |") > text.indexOf("| BR-020 |"));
   assert.match(await read(h, r.handover), /^# Part 2 handover: Six minutes on… Christmas Trees/);
 });
+
+test("an approved library take is not copied back into the library; its BR id is the libraryId", async () => {
+  const lib = `${LIB}\\clips\\old_film\\old_film_HF-01.mp4`;
+  const s = sample();
+  // HF-01: chosen take is a library clip; a superseded library take and an earlier generated take sit beside it.
+  s.assets[0].chosen = 3;
+  s.assets[0].takes = [take(1, `${M}\\HF-01_t1.mp4`, { hfId: "hf-a", prompt: "p" }), take(2, lib, { tool: "library", libraryId: "BR-001" }), take(3, lib, { tool: "library", libraryId: "BR-002" })];
+  const { h, ctx } = await setup({ state: s });
+  h.files.set(lib, new Uint8Array(500));
+  const r = await approvePart2(ctx);
+  const doc = JSON.parse(await read(h, `${LIB}\\broll_catalogue.json`));
+  assert.ok(!doc.entries.slice(3).some((e) => e.shot === "HF-01"), "no new row for the library take or the superseded library take");
+  assert.ok(!doc.entries.slice(3).some((e) => /old_film_HF-01/.test(String(e.source_path))), "no copy of the library file");
+  assert.deepEqual(r.added.length, 1, "only HF-02 is added");
+  assert.ok(r.brIds.includes("BR-002"));
+  assert.match(await read(h, `${DIR}\\handover\\part2_handover.md`), /HF-01 \(BR-002\)/);
+  assert.match(await read(h, `${DIR}\\handover\\part2_handover.md`), /from the B-roll library, BR-002/);
+  assert.equal((await h.fs.read(lib)).length, 500);
+});

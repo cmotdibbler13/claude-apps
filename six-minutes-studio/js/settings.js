@@ -16,6 +16,8 @@ export const DEFAULT_SETTINGS = {
     },
     // Image-to-video (animate a drawing): its own workflow and node map. seconds/fps/lengthUnit fall back to the above.
     i2v: { workflow: null, nodes: {} },
+    // Text-to-image (line drawings): its own workflow and node map. width/height fall back to the above.
+    t2i: { workflow: null, nodes: {} },
     lengthUnit: "seconds", width: 1920, height: 1088, seconds: 5, fps: 24, expectedSeconds: 240,
   },
   // Started when Studio opens (each can be turned off).
@@ -46,6 +48,9 @@ function withDefaults(root, v = {}) {
   const ci = isObj(c.i2v) ? c.i2v : {};
   comfy.i2v = { ...d.comfy.i2v, ...ci, nodes: { ...d.comfy.i2v.nodes, ...(isObj(ci.nodes) ? ci.nodes : {}) } };
   if (!comfy.i2v.workflow) comfy.i2v.workflow = join(root, "ComfyUI workflows", "animate_i2v.json");
+  const ct = isObj(c.t2i) ? c.t2i : {};
+  comfy.t2i = { ...d.comfy.t2i, ...ct, nodes: { ...d.comfy.t2i.nodes, ...(isObj(ct.nodes) ? ct.nodes : {}) } };
+  if (!comfy.t2i.workflow) comfy.t2i.workflow = join(root, "ComfyUI workflows", "drawing_t2i.json");
   const stableAudio = { ...d.stableAudio, ...(isObj(v.stableAudio) ? v.stableAudio : {}) };
   const presenter = { ...d.presenter, ...(isObj(v.presenter) ? v.presenter : {}) };
   if (!Array.isArray(presenter.photos)) presenter.photos = [];

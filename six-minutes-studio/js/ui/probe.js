@@ -4,7 +4,7 @@ import { cmdCheck, stemRemixerCheck } from "../toolchecks.js";
 import { tool } from "../toolpaths.js";
 import { DEFAULT_SETTINGS } from "../settings.js";
 import { autocueJoinState, installAutocueJoin } from "../autocueinstall.js";
-import { i2vReady } from "../tools/comfyui.js";
+import { i2vReady, t2iReady } from "../tools/comfyui.js";
 import { stableAudioState, MSG_MUSIC } from "../tools/stableaudio.js";
 import { join } from "../paths.js";
 import { photoPicker } from "./photopick.js";
@@ -26,7 +26,7 @@ export const ROLE_LABEL = { desktop: "Desktop (everything)", laptop: "Laptop (sc
 export const ROLE_QUESTION = "Is this computer the desktop (everything) or a laptop (scripts and audio)?";
 export const ROLE_RESTART = "Restart Studio: it uses this role's job list from the next start.";
 export const ON_DESKTOP = "On the desktop";
-export const GRAPHICS_ROWS = ["Blender", "ComfyUI", "Animate workflow", "Stable Audio"];
+export const GRAPHICS_ROWS = ["Blender", "ComfyUI", "Animate workflow", "Drawing workflow", "Stable Audio"];
 export const roleLine = (computer, role) => `${computer} \u00B7 ${ROLE_LABEL[role === "laptop" ? "laptop" : "desktop"]}`;
 // desktop: desktopState(peers), when known: what the laptop's graphics rows add to "On the desktop".
 const onDesktopCheck = (desktop) => async () => {
@@ -59,6 +59,14 @@ export const MSG_ANIMATE_NOT_SET = "Not set up (only needed for Animate with Com
 const animateCheck = (comfy) => async (host) => {
   const r = await i2vReady(host, comfy);
   if (!r.ok) throw Object.assign(new Error(`${MSG_ANIMATE_NOT_SET}: ${r.why}`), { neutral: true });
+  return "ready";
+};
+
+// Drawing workflow: the text-to-image workflow file and its prompt and output nodes. Optional too.
+export const MSG_DRAWING_NOT_SET = "Not set up (only needed for line drawings with ComfyUI)";
+const drawingCheck = (comfy) => async (host) => {
+  const r = await t2iReady(host, comfy);
+  if (!r.ok) throw Object.assign(new Error(`${MSG_DRAWING_NOT_SET}: ${r.why}`), { neutral: true });
   return "ready";
 };
 
@@ -144,6 +152,7 @@ const allChecks = (settings, root, chosenMissing) => [
   { name: "curl", run: cmdCheck("curl", ["--version"]) },
   { name: "ComfyUI", run: comfyCheck(settings.comfy ?? DEFAULT_SETTINGS.comfy) },
   { name: "Animate workflow", run: animateCheck(settings.comfy ?? DEFAULT_SETTINGS.comfy) },
+  { name: "Drawing workflow", run: drawingCheck(settings.comfy ?? DEFAULT_SETTINGS.comfy) },
   { name: "Stem Remixer", run: stemRemixerCheck(settings.stemRemixerDir) },
   { name: "Autocue join", run: autocueJoinCheck(settings.autocueDir ?? DEFAULT_SETTINGS.autocueDir) },
   { name: "Stable Audio", run: stableAudioCheck({ ...DEFAULT_SETTINGS.stableAudio, ...(settings.stableAudio ?? {}) }) },
@@ -206,13 +215,14 @@ const FIXES = {
   "Autocue join": [["choose", "autocue"], ["install", "autocue"]],
   "Python for installs": [["choose", "python"], ["get", "python"]],
   "Animate workflow": [["animate", null]],
+  "Drawing workflow": [["drawing", null]],
 };
-const FIX_LABEL = { root: "Choose\u2026", choose: "Choose where it is\u2026", install: "Install here\u2026", animate: "Set it up\u2026" };
+const FIX_LABEL = { root: "Choose\u2026", choose: "Choose where it is\u2026", install: "Install here\u2026", animate: "Set it up\u2026", drawing: "Set it up\u2026" };
 const getLabel = (kind) => (kind === "pinokio" ? "Get it: Pinokio" : "Get it");
 
 export function fixesFor(r) {
-  // Animate workflow is optional (a neutral row) but can still be set up from here; not on a laptop's "On the desktop" row.
-  const settable = r?.name === "Animate workflow" && !r.onDesktop;
+  // The workflow rows are optional (neutral) but can still be set up from here; not on a laptop's "On the desktop" row.
+  const settable = (r?.name === "Animate workflow" || r?.name === "Drawing workflow") && !r.onDesktop;
   if (!r || (r.name !== "Project folder" && (r.ok || (r.neutral && !settable)))) return [];
   return (FIXES[r.name] ?? []).map(([type, kind]) => (type === "get"
     ? { type, kind, label: getLabel(kind), url: GET_IT[kind] }
@@ -324,11 +334,12 @@ async function installPanel(host, app, python, install, rerun) {
     msg);
 }
 
-// Animate workflow: the file exported from ComfyUI (Workflow > Export (API)); Studio maps its boxes and saves that.
-export async function animatePanel(setup, rerun) {
+// The file exported from ComfyUI (Workflow > Export (API)); Studio maps its boxes and saves that.
+// d: which workflow this is (its setup calls, and what to tell Jon).
+async function workflowPanel(setup, rerun, d) {
   const msg = h("span", { class: "detail" });
   const path = h("input", { type: "text", class: "fixpath", "aria-label": "Workflow file" });
-  path.value = setup.animatePath?.() ?? "";
+  path.value = setup[d.path]?.() ?? "";
   const picks = h("div", { class: "fixpicks" });
   const run = async (opts) => {
     const p = cleanPath(path.value);
@@ -337,7 +348,7 @@ export async function animatePanel(setup, rerun) {
     picks.replaceChildren();
     say(msg, "Reading the workflow\u2026");
     let done;
-    try { done = opts ? await setup.setupAnimate(p, opts) : await setup.setupAnimate(p); }
+    try { done = opts ? await setup[d.setup](p, opts) : await setup[d.setup](p); }
     catch (e) {
       say(msg, String(e?.message ?? e));
       go.disabled = false;
@@ -355,15 +366,22 @@ export async function animatePanel(setup, rerun) {
   };
   const go = btn("Set it up", () => run());
   let found = [];
-  try { found = (await setup.animateCandidates?.()) ?? []; } catch { /* none found */ }
+  try { found = (await setup[d.candidates]?.()) ?? []; } catch { /* none found */ }
   return h("div", { class: "fixpanel" },
-    h("span", { class: "detail", text: "In ComfyUI open an image-to-video (i2v) template, run it once, then Workflow \u2192 Export (API). ComfyUI saves it in Downloads." }),
+    h("span", { class: "detail", text: d.hint }),
     found.length ? h("div", { class: "fixpicks" }, found.map((p) => btn(p, () => { path.value = p; return run(); }, { ghost: true, cls: "fixpick" })))
       : h("span", { class: "detail", text: "Studio didn't find an export in Downloads or ComfyUI workflows. Type where it is:" }),
     h("div", { class: "fixtype" }, path, go),
     msg,
     picks);
 }
+
+const ANIMATE = { path: "animatePath", setup: "setupAnimate", candidates: "animateCandidates", hint: "In ComfyUI open an image-to-video (i2v) template, run it once, then Workflow \u2192 Export (API). ComfyUI saves it in Downloads." };
+const DRAWING = { path: "drawingPath", setup: "setupDrawing", candidates: "drawingCandidates", hint: "In ComfyUI open a text-to-image template (one with no Load Image box), run it once, then Workflow \u2192 Export (API). ComfyUI saves it in Downloads." };
+// Animate workflow: the image-to-video export.
+export const animatePanel = (setup, rerun) => workflowPanel(setup, rerun, ANIMATE);
+// Drawing workflow: the text-to-image export.
+export const drawingPanel = (setup, rerun) => workflowPanel(setup, rerun, DRAWING);
 
 function fixRow(host, r, ctx) {
   const area = h("div", { class: "fixarea" });
@@ -381,6 +399,7 @@ function fixRow(host, r, ctx) {
     else if (f.type === "root") buttons.push(btn(f.label, () => open(() => rootPanel(ctx.rawHost, ctx.root, ctx.setup.chooseRoot, ctx.rerun)), { ghost: true }));
     else if (f.type === "choose") buttons.push(btn(f.label, () => open(() => choosePanel(host, f.kind, ctx.save, ctx.rerun)), { ghost: true }));
     else if (f.type === "animate" && ctx.setup?.setupAnimate) buttons.push(btn(f.label, () => open(() => animatePanel(ctx.setup, ctx.rerun)), { ghost: true }));
+    else if (f.type === "drawing" && ctx.setup?.setupDrawing) buttons.push(btn(f.label, () => open(() => drawingPanel(ctx.setup, ctx.rerun)), { ghost: true }));
     else if (f.type === "install") buttons.push(btn(f.label, () => open(() => installPanel(host, f.kind, ctx.python, ctx.install, ctx.rerun)), { ghost: true }));
   }
   if (!buttons.length) return null;

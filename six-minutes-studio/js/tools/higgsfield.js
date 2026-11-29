@@ -72,6 +72,14 @@ const extOf = (url, kind) => {
   return allowedExt(kind).includes(ext) ? ext : isImage(kind) ? "png" : "mp4";
 };
 
+// The params a b-roll or line-drawing generation is sent with; the estimate is asked for exactly these.
+export function shotParams(settings, kind, prompt) {
+  const video = kind === "broll";
+  const params = { model: video ? settings.videoModel : settings.imageModel, prompt, aspect_ratio: "16:9", count: 1, use_unlim: false };
+  if (video) { params.mode = "pro"; params.sound = false; }
+  return params;
+}
+
 export function makeHiggsfieldRunner({ settings = DEFAULT_SETTINGS, sleep = realSleep } = {}) {
   const call = (host, tool, input) => host.mcp.call("Higgsfield", tool, input);
 
@@ -178,8 +186,7 @@ export function makeHiggsfieldRunner({ settings = DEFAULT_SETTINGS, sleep = real
       if (kind === "presenter") return startPresenter(job, ctx);
       const video = kind === "broll";
       const portrait = kind === "portrait";
-      const params = portrait ? portraitParams(prompt) : { model: video ? settings.videoModel : settings.imageModel, prompt, aspect_ratio: "16:9", count: 1, use_unlim: false };
-      if (video) { params.mode = "pro"; params.sound = false; }
+      const params = portrait ? portraitParams(prompt) : shotParams(settings, kind, prompt);
       if (portrait) {
         // Uploads are free and happen before generate, so a failure here is a plain failure.
         params.medias = [];

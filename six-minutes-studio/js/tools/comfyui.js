@@ -110,6 +110,30 @@ export async function i2vReady(host, comfy) {
   return { ok: true, why: "" };
 }
 
+export const MSG_T2I_NOT_READY = "Set up the drawing workflow (see Probe)";
+
+// The text-to-image settings as a comfy-like object: t2i workflow and nodes, the rest from the b-roll settings.
+export function t2iConfig(comfy) {
+  const t = comfy?.t2i ?? {};
+  const c = { ...comfy, workflow: t.workflow, nodes: { ...(t.nodes ?? {}) } };
+  // The b-roll video size isn't a drawing size: the template keeps its own unless both are set here.
+  const sized = [t.width, t.height].every((v) => v !== undefined && v !== null);
+  if (sized) { c.width = t.width; c.height = t.height; }
+  else { delete c.nodes.width; delete c.nodes.height; }
+  return c;
+}
+
+// Ready when the workflow file exists and the prompt and output nodes are mapped.
+export async function t2iReady(host, comfy) {
+  const t = comfy?.t2i ?? {};
+  const n = t.nodes ?? {};
+  const name = baseOf(t.workflow || "drawing_t2i.json");
+  if (!t.workflow || !(await host.fs.exists(t.workflow))) return { ok: false, why: `${name} isn't in ComfyUI workflows` };
+  const missing = ["prompt", "output"].filter((k) => !n[k]);
+  if (missing.length) return { ok: false, why: "comfy.t2i.nodes needs prompt and output" + (missing.length < 2 ? ` (missing ${missing.join(", ")})` : "") };
+  return { ok: true, why: "" };
+}
+
 const safe = (s) => String(s ?? "").replace(/[^A-Za-z0-9_-]/g, "_");
 
 export function makeComfyRunner({ settings = DEFAULT_SETTINGS, sleep = realSleep, random = Math.random } = {}) {
@@ -134,7 +158,19 @@ export function makeComfyRunner({ settings = DEFAULT_SETTINGS, sleep = realSleep
     return { file: out };
   }
 
-  const cfgFor = (job) => (job?.input?.kind === "animated" ? i2vConfig(comfy()) : comfy());
+  // Line art keeps the saved picture; nothing to encode, so ComfyUI's file is read and written, never moved.
+  async function copyOut(host, file, out) {
+    const part = out + ".part";
+    await host.fs.mkdir(parentOf(out));
+    const discard = async () => { try { if (await host.fs.exists(part)) await host.fs.trash(part); } catch { /* best effort */ } };
+    try {
+      await host.fs.write(part, await host.fs.read(file));
+      await host.fs.rename(part, out);
+    } catch (e) { await discard(); throw new Error(`Couldn't save the drawing from ComfyUI: ${msg(e)}`); }
+    return { file: out };
+  }
+
+  const cfgFor = (job) => (job?.input?.kind === "animated" ? i2vConfig(comfy()) : job?.input?.kind === "lineart" ? t2iConfig(comfy()) : comfy());
 
   async function wait(job, ctx, promptId) {
     const { host } = ctx;
@@ -179,12 +215,13 @@ export function makeComfyRunner({ settings = DEFAULT_SETTINGS, sleep = realSleep
       const found = findOutput(entry, c.nodes?.output?.[0]);
       const finished = st ? (st.completed === true || st.status_str === "success") : !!found;
       if (!finished) continue;
-      if (!found) throw new Error("ComfyUI finished but saved no video");
+      const still = job.input?.kind === "lineart";
+      if (!found) throw new Error(still ? "ComfyUI finished but saved no picture" : "ComfyUI finished but saved no video");
       for (const seg of [found.subfolder, found.filename]) {
         if (/(^|[\\/])\.\.([\\/]|$)/.test(seg) || /^[A-Za-z]:/.test(seg) || /^[\\/]/.test(seg)) throw new Error("ComfyUI returned an unsafe output path; not using it.");
       }
       const src = join(c.outputDir, found.subfolder, found.filename);
-      return ffmpegOut(host, c, src, job.input.out);
+      return still ? copyOut(host, src, job.input.out) : ffmpegOut(host, c, src, job.input.out);
     }
   }
 
@@ -194,9 +231,14 @@ export function makeComfyRunner({ settings = DEFAULT_SETTINGS, sleep = realSleep
     async start(job, ctx) {
       const { host } = ctx;
       const animated = job.input?.kind === "animated";
+      const drawing = job.input?.kind === "lineart";
       const c = cfgFor(job);
       const { prompt, out, sourceFile } = job.input ?? {};
-      if (typeof out !== "string" || !/\.mp4$/i.test(out)) throw new Error("This job has no .mp4 output path; not rendering.");
+      if (typeof out !== "string" || !(drawing ? /\.png$/i : /\.mp4$/i).test(out)) throw new Error(`This job has no ${drawing ? ".png" : ".mp4"} output path; not rendering.`);
+      if (drawing) {
+        const ready = await t2iReady(host, comfy());
+        if (!ready.ok) throw new Error(`${MSG_T2I_NOT_READY}: ${ready.why}`);
+      }
       if (animated) {
         const ready = await i2vReady(host, comfy());
         if (!ready.ok) throw new Error(`${MSG_I2V_NOT_READY}: ${ready.why}`);
@@ -207,10 +249,10 @@ export function makeComfyRunner({ settings = DEFAULT_SETTINGS, sleep = realSleep
       const mediaDir = parentOf(out);
       const studioDir = parentOf(mediaDir);
       const filmDir = parentOf(studioDir);
-      const stem = baseOf(out).replace(/\.mp4$/i, "");
+      const stem = baseOf(out).replace(/\.(mp4|png)$/i, "");
       const id = job.assetId ?? stem.replace(/_t\d+$/, "");
       const take = job.take ?? stem.match(/_t(\d+)$/)?.[1] ?? "1";
-      const prefix = `broll/sixmin_${safe(baseOf(filmDir))}_${safe(id)}_t${safe(take)}_${host.now()}`;
+      const prefix = `${drawing ? "drawings" : "broll"}/sixmin_${safe(baseOf(filmDir))}_${safe(id)}_t${safe(take)}_${host.now()}`;
       const seed = Math.floor(random() * 2 ** 31);
       const url = String(c.url).replace(/\/+$/, "");
       const notRunning = `ComfyUI isn't running at ${hostPort(url)}. Open ComfyUI Desktop and press Run again.`;

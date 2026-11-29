@@ -1,7 +1,7 @@
 // Takes: start a first take or a redo with a note, mirror job progress onto takes, approvals.
 import { askJson } from "./claude.js";
 import { join, filmKey } from "./paths.js";
-import { deriveWaiting, onCameraConflict } from "./shots.js";
+import { deriveWaiting, onCameraConflict, nextHfId } from "./shots.js";
 import { clipLock, clipPrompt, clipSeconds, lineLengthS, checkClipAudio } from "./presenter.js";
 import { mixHolders, mixJobDone, syncMixHolder, MIX_IDS, runLabel } from "./mixplan.js";
 
@@ -31,12 +31,6 @@ export function canStart(asset, assets, state, transcript, transcriptAt) {
 export const hasDerived = (assets, lineartId, kind) => assets.some((a) => a.kind === kind && a.sourceId === lineartId);
 export const has3d = (assets, lineartId) => hasDerived(assets, lineartId, "blender");
 
-// The next free HF number counts removed assets too, so a re-made version never reuses an id.
-const nextId = (d) => {
-  const top = [...d.assets, ...(d.removed ?? [])].reduce((m, a) => Math.max(m, Number(/^HF-(\d+)$/.exec(a.id)?.[1] ?? 0)), 0);
-  return `HF-${String(top + 1).padStart(2, "0")}`;
-};
-
 // Add a derived shot that uses a line drawing as its source. It sits beside the source (same line)
 // and stays locked until the source is approved. One live version of each kind per drawing.
 async function addDerived(ctx, lineartId, kind, label, make) {
@@ -49,7 +43,7 @@ async function addDerived(ctx, lineartId, kind, label, make) {
   let id;
   await save(store, (d) => {
     if (hasDerived(d.assets, lineartId, kind)) throw refuse();
-    id = nextId(d);
+    id = nextHfId(d);
     const desc = src.desc ? src.desc[0].toLowerCase() + src.desc.slice(1) : lineartId;
     d.assets.push({
       id, kind, tool: kind === "animated" ? "comfyui" : "blender", sourceId: lineartId, line: src.line, lineIndex: src.lineIndex,
@@ -181,7 +175,7 @@ export async function startTake(ctx, assetId, { note } = {}) {
   } else {
     const prompt = await nextPrompt();
     take = { n, prompt };
-    input = { kind: asset.kind, prompt, out: asset.tool === "comfyui" ? base + ".mp4" : base };
+    input = { kind: asset.kind, prompt, out: asset.tool === "comfyui" ? base + (asset.kind === "lineart" ? ".png" : ".mp4") : base };
   }
   if (hasNote) take.note = note;
   take.tool = asset.tool;
@@ -252,7 +246,16 @@ export async function jobRemoved(host, job, store) {
 // state.json only when some take actually changes (progress alone never writes).
 export const LOST = "Lost track of this job";
 
-function applyJobs(d, dir, list, lines, pending) {
+// Claude runs this film on the other computer (on, runner set, not this one). Each computer keeps its own job list,
+// so that computer's queued and running takes have no job here: they are its, not lost (R16).
+const runOnOther = (d, computer) => {
+  const r = d.director;
+  return !!(r?.on && r.runner && String(r.runner).toLowerCase() !== String(computer ?? "").toLowerCase());
+};
+
+function applyJobs(d, dir, list, lines, pending, computer) {
+  // A film the other computer runs is left exactly as it is: its takes, picks and spend are that computer's to save.
+  if (runOnOther(d, computer)) return false;
   // Latest job per (asset, take): a retry replaces the earlier failed one.
   const film = filmKey(dir);
   const latest = new Map();
@@ -305,8 +308,10 @@ const doneKeys = (d) => {
   return keys;
 };
 
+// ctx.computer: this computer's name. A film Claude runs on another computer is never changed here; before a write
+// the film is read again from disk, so a director started there since this copy was read is seen first.
 export function watchJobs(ctx) {
-  const { store, jobs, onError = () => {} } = ctx;
+  const { store, jobs, onError = () => {}, computer } = ctx;
   let chain = Promise.resolve();
   let queued = false;
   // One clip-audio check at a time; a request while one runs makes it run once more afterwards.
@@ -324,13 +329,18 @@ export function watchJobs(ctx) {
   };
   const run = async () => {
     queued = false;
-    if (!applyJobs(structuredClone(store.state), store.dir, jobs.list(), [], store.pending)) return;
+    const would = () => applyJobs(structuredClone(store.state), store.dir, jobs.list(), [], store.pending, computer);
+    if (!would()) return;
+    if (typeof store.reload === "function") {
+      try { await store.reload(); } catch { /* an unreadable file keeps this copy, as reload itself does */ }
+      if (!would()) return;
+    }
     const lines = [];
     const before = doneKeys(store.state);
     try {
       await store.update((d) => {
         lines.length = 0;
-        applyJobs(d, store.dir, jobs.list(), lines, store.pending);
+        applyJobs(d, store.dir, jobs.list(), lines, store.pending, computer);
       });
     } catch (e) {
       console.error(`Couldn't save ${store.dir} state`, e);
@@ -348,7 +358,10 @@ export function watchJobs(ctx) {
   };
   const off = jobs.onChange(sync);
   sync();
-  return off;
+  // off.sync(): look again with no job change (this computer has just taken the film over from the other one).
+  const stop = () => off();
+  stop.sync = sync;
+  return stop;
 }
 
 export async function approve(ctx, assetId) {
@@ -381,17 +394,39 @@ export async function choose(ctx, assetId, n) {
   if (clip) checkClipAudio(ctx).catch((e) => Promise.resolve(store.log(`Clip audio check failed: ${String(e?.message ?? e)}`)).catch(() => {}));
 }
 
+// Use a clip from the B-roll library as a take. The take points at the library file; nothing is copied or changed.
+export async function useLibraryClip(ctx, assetId, match) {
+  const { store, host } = ctx;
+  const a = find(store.state, assetId);
+  if (!a) throw new Error(`Unknown shot ${assetId}`);
+  if (!["broll", "lineart", "animated", "blender"].includes(a.kind)) throw new Error(`${assetId} isn't a picture, so it can't use a library clip.`);
+  if (!match?.id || !filled(match.file)) throw new Error("No library clip to use.");
+  if (busy(a) || starting(store, assetId)) throw new Error(`${assetId} already has a take in progress.`);
+  let take;
+  await save(store, (d) => {
+    const x = find(d, assetId);
+    if (busy(x) || starting(store, assetId)) throw new Error(`${assetId} already has a take in progress.`);
+    const n = x.takes.length + 1;
+    take = { n, tool: "library", file: match.file, libraryId: match.id, status: "done", at: host.now() };
+    x.takes.push(take);
+    x.chosen = n;
+    x.approved = false;
+  });
+  await store.log(`${assetId} take ${take.n}: library clip ${match.id}`);
+  return structuredClone(take);
+}
+
 const TOOL_LABEL = { higgsfield: "Higgsfield", comfyui: "ComfyUI" };
 const busy = (a) => (a.takes ?? []).some((t) => t.status === "queued" || t.status === "running");
 const starting = (store, id) => [...(store.pending ?? [])].some((k) => k.startsWith(`${id}#`));
 
-// Switch a b-roll shot between Higgsfield and ComfyUI. Approval is unchanged.
+// Switch a b-roll or line-art shot between Higgsfield and ComfyUI. Approval is unchanged.
 export async function setTool(ctx, assetId, tool) {
   const { store } = ctx;
   const a = find(store.state, assetId);
   if (!a) throw new Error(`Unknown shot ${assetId}`);
-  if (a.kind !== "broll") throw new Error(`${assetId} is not b-roll, so its tool can't change.`);
-  if (!TOOL_LABEL[tool]) throw new Error(`${tool} is not a tool for b-roll.`);
+  if (a.kind !== "broll" && a.kind !== "lineart") throw new Error(`${assetId} is not b-roll or line art, so its tool can't change.`);
+  if (!TOOL_LABEL[tool]) throw new Error(`${tool} is not a tool for ${a.kind === "lineart" ? "line art" : "b-roll"}.`);
   if (a.tool === tool) return;
   if (busy(a) || starting(store, assetId)) throw new Error(`${assetId} has a take in progress.`);
   await save(store, (d) => { find(d, assetId).tool = tool; });

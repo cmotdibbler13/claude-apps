@@ -301,3 +301,63 @@ Before you start: update Studio, then close and reopen it so it picks up the new
 12. **Links tab.** Press **Links** in the top bar, after Review. It shows the open film's items. Each has six buttons: Wikimedia Commons, Google Images, Wellcome Collection, Europeana, Library of Congress and British Library on Flickr. Press one and the search opens in your normal browser.
 13. **A picture you picked.** On an item you've used, the Links tab also shows **File page** and **Direct file** buttons (both open in the browser), the picture's credit, and the path to save it as.
 14. **Download one yourself.** For a handed-over item, from **Direct file** save the picture into the film's `archive` folder under the name shown on the Links tab.
+
+## Claude makes the film (version 43)
+Studio can now make a film for you, from the shot list to the Part 2 handover. A panel called **Claude directs** sits at the top of a film's Review page. Claude does the steps one after another and stops three times to ask you. It spends credits (ElevenLabs scores and portraits, Higgsfield pictures and on camera clips), but only up to a ceiling you set. The build itself (Claude Code on the desktop) is the next version: this version stops at the Part 2 handover.
+
+Before you start: update Studio, then close and reopen it. Do the steps on the desktop (the PC that runs ComfyUI). The film needs an approved script and a recorded voiceover.
+
+**A. Set up the Drawing workflow**
+1. Open **Probe** and press **Run Probe**. Find the **Drawing workflow** row. If it says **Not set up (only needed for line drawings with ComfyUI)**, press **Set it up…**.
+2. Studio lists any text-to-image export it found in Downloads or ComfyUI's workflows. Press one, or type where it is and press **Set it up**. (If you have none: in ComfyUI open a text-to-image template with no Load Image box, run it once, then Workflow, Export (API).)
+3. Probe runs again and the **Drawing workflow** row says **ready**.
+
+**B. Start**
+4. Open a film with an approved script and a recorded voiceover and go to its Review page. At the top, **Claude directs** says what it will spend, for example "Makes two scores in ElevenLabs (… credits) and two portraits (… credits); nothing else paid until you approve the first mix." Nothing has been spent yet.
+5. If a cost shows as **?**, **Let Claude make the film** is greyed out. Press **Get the costs**. The panel says **Getting the costs…** while Claude plans the music and the on camera look if they aren't there yet and asks both costs (all free). Then both numbers show and **Let Claude make the film** can be pressed. (A film with no on camera lines needs only the score cost.)
+6. Press **Let Claude make the film**. A list of steps appears with a word beside each: **Done**, **Working**, **Waiting for you** or **To do**. The first steps are the shot list, the music plan, the voiceover join, two scores, the score pick and the first mix. Above the list, **Credits: 0 of …** shows what has been spent.
+
+**C. Stop 1: the first mix**
+7. Before it stops, Claude also checks the B-roll library for each picture shot (the step **B-roll library check**) and asks the credit estimates. The panel stops at **Stop 1: the first mix**. Play the mix. It shows Claude's reason for its score pick ("Claude's score pick: …").
+8. Under the mix there is a row for the other score, with a player (the other score under your voiceover) and **Use this score**. Press it and the mix is made again with that score. Play the new mix.
+9. Under **Portraits** there are two portraits. Press **Use this one** on the one you like. (**Another look (… credits)** makes two more and shows what they cost; if that cost isn't known yet the panel says so and you press it again.) Until you choose one, the panel says "Choose a portrait before you approve." and **Approve the mix** stays greyed out.
+10. Look at the ceiling box: "Up to … credits for pictures and on camera; … costs unknown". The box holds Claude's total. Change it if you like. Clear it, or put in 0, and it says **Enter the most credits to spend** and **Approve the mix** goes grey. Put a number back.
+11. Press **Approve the mix**. The step list moves on.
+
+**D. The pictures**
+12. Claude makes the pictures. ComfyUI on the desktop goes first (line drawings use the Drawing workflow), then Higgsfield if neither ComfyUI take is good enough. The step shows **Working**. The credits line goes up when a Higgsfield job starts (not when it finishes). A shot that the library check matched gets the library clip and no new takes. If you switch a shot's tool by hand on its Review card, Claude makes that shot's takes with your tool from then on.
+
+**E. Stop 2: the contact sheet**
+13. The panel stops at **Stop 2: the contact sheet**. Each shot has its line, Claude's chosen take, a runner-up, and Claude's reason ("Claude: …"). A shot that uses a library clip is marked **From the library**, a Higgsfield one **Higgsfield**, and one that couldn't be made **Couldn't be made**.
+14. On a shot with a runner-up, press **Swap**. The chosen take and the runner-up trade places.
+15. On another shot, type a note in the box ("What should change?") and press **Redo with a note**. The button stays greyed until you type something. Right after the press **Approve the pictures** is greyed and says "Waiting for HF-…'s new take"; a moment later the panel goes to **Working** (the sheet goes away) while the new take is made. When the take is done, Stop 2 comes back with the whole sheet, the redone shot showing its new take.
+16. If a shot has **Use the library clip** (Claude found a library clip, but the chosen take isn't it), press it to use that clip instead.
+17. Press **Approve the pictures**. Claude makes the mix again with the sound effects.
+
+**F. Stop 3: on camera**
+18. Claude makes the on camera clips and checks each one against the voiceover. The panel stops at **Stop 3: on camera**. Each clip plays, with "In sync with the voiceover" under it once its take has been checked ("Not checked against the voiceover yet" if it couldn't be), or a warning in red if the voiceover changed since the clip was made. A redo here works as at Stop 2: **Approve on camera** waits for the new take, which is checked again.
+19. Press **Keep** on one clip.
+20. On another press **Drop (voice-over instead)**. The clip leaves the list and its line goes back to voice-over.
+21. Press **Approve on camera**. Claude then makes a picture shot for the dropped line (the step **Shots for dropped lines**) and makes its picture. The panel comes back to **Stop 2: the contact sheet** for that shot only. Look at its new picture and press **Approve the pictures**.
+
+**G. The handover**
+22. Claude writes the Part 2 handover. The last step, **Part 2 handover**, goes to **Done**. The usual line "Part 2 handed over" with the date and time appears in the summary bar.
+23. The panel says "Part 2 is handed over. Building the film on the desktop comes in the next version of Studio." There is no **Pause** button any more, and nothing more happens here.
+
+**H. Pause and carry on**
+24. While Claude is working, press **Pause**. The panel shows **Carry on** instead. Press it and Claude carries on from the same step.
+
+**I. The credit ceiling**
+25. Start a film and set the ceiling at Stop 1 to a small number (for example 5). When a job would take the spend over it, the panel stops at **The credit ceiling** and says "The next job needs … more credits.", with **Raise by …** and **Pause**.
+26. Press **Raise by …** (the amount shown). The ceiling goes up by that much and Claude carries on. Or press **Pause** and nothing more is spent.
+27. If a job's cost isn't known, the stop names it, for example "HF-07's cost isn't known.", with **Carry on**, **Skip this one** and **Pause**. **Carry on** asks that cost again (and stops here again if it still isn't known). **Skip this one** leaves that shot for Stop 2 without making it. At Stop 2 or 3, your own **Redo with a note** on a Higgsfield shot or a clip that would go over the ceiling isn't made: the panel says "That take needs … more credits than the ceiling allows. Raise it to make the take." and stops at the ceiling. Press **Raise by …**, then press **Redo with a note** again.
+
+**J. Closing Studio mid-run**
+28. While a film is at **Working**, close Studio. Wait a minute and open it again, then open the same film's Review. Claude carries on from where it was. It does not repeat steps that are **Done**, and it does not make the same picture twice. The credits spent are the same as before.
+
+**K. The laptop**
+29. Open the same film on the laptop (with the project folder on the server). The panel is read-only: it says **Claude is running this film on** and the desktop's name. It lists the steps and, at a stop, "Waiting for you:" and the stop's name. There are no approve buttons. It reads the film again about every 30 seconds, so the steps keep up with the desktop.
+30. Close Studio on the desktop and wait about two minutes. The laptop's panel now shows **Run it here instead** (only once the desktop isn't seen: pausing on the desktop doesn't make it show). Press it. The laptop reads the film again, takes over and carries on, and its panel has the buttons. Open Studio on the desktop again and open the film: it is now the read-only one. It changes nothing in the film by itself: no step runs there, and its own job list never marks the laptop's takes (or any take of this film) as failed or "Lost track of this job". A picture the desktop was still making when it closed may finish and leave its file in the film's media folder, but its take stays as the laptop has it. (On the laptop, takes the desktop was making when it closed show "Lost track of this job" once the laptop has taken over.)
+
+**L. Nothing was lost**
+31. Open the film's folder. The shot list, scores, mix, pictures, clips and the Part 2 handover are all there. Nothing you had before was changed or deleted, and a redone take sits beside the old one, which is still in the folder.

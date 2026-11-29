@@ -12,6 +12,7 @@ import { clipLock, lineLengthS, clipSeconds, onCameraConflict, VOICEOVER_CHANGED
 import { part2Model, part2Bar } from "./part2.js";
 import { part1Section } from "./part1.js";
 import { archiveModel, archiveSection } from "./archive.js";
+import { directorPanel } from "./director.js";
 import { MAKE_ON_DESKTOP } from "../labels.js";
 import { sendsToDesktop } from "../computer.js";
 
@@ -182,7 +183,7 @@ function narrationSection(n, actions) {
 // archiveUi: { results, busy, errors, ui } for Archive pictures (archive.archiveModel).
 // part1: the Part 1 step (part1.part1Model), passed while the film has no Part 1 handover. Until it is approved the
 // review shows only the film heading and that step; once approved the step stays above the Part 2 sections.
-export function reviewModel({ part1 = null, film, state, layout = "script", making = false, listError = null, cardErrors = new Map(), pending = new Set(), noteFor = null, openError = null, prefError = null, i2v = null, removeFor = null, narration = null, playing = null, paused = false, audio, sa = null, audioUi = {}, mixUi = {}, lineScript = null, transcript = null, transcriptAt, onCamera = {}, part2Ui = {}, archiveUi = {}, role = "desktop", localTools = [] }) {
+export function reviewModel({ part1 = null, film, state, layout = "script", making = false, listError = null, cardErrors = new Map(), pending = new Set(), noteFor = null, openError = null, prefError = null, i2v = null, removeFor = null, narration = null, playing = null, paused = false, audio, sa = null, audioUi = {}, mixUi = {}, lineScript = null, transcript = null, transcriptAt, onCamera = {}, part2Ui = {}, archiveUi = {}, role = "desktop", localTools = [], director = null }) {
   if (openError) return { openFailed: true, dir: openError.dir, title: openError.title, message: `Couldn't open ${openError.title}: ${openError.message}` };
   if (!film) return { noFilm: true };
   if (part1 && !part1.approved) return { noFilm: false, part1Only: true, title: film.title, eyebrow: `${film.title} / Part 1 script / review`, part1 };
@@ -215,6 +216,7 @@ export function reviewModel({ part1 = null, film, state, layout = "script", maki
     summary: summarize(shots), // b-roll only: clips are counted in On camera
     part2: part2Model({ state, ui: part2Ui }),
     archive: archiveModel({ archive: state?.archive, ...archiveUi }),
+    director,
     noteFor,
     onCamera: onCam,
     cards: shots.map(cardFor),
@@ -362,6 +364,7 @@ export function render(el, model, actions) {
     model.prefError ? h("p", { class: "err", text: model.prefError }) : null,
     // The prompter bar sticks at the top while Jon scrolls (shown once a voiceover is joined).
     model.mix?.pacing && actions.prompter ? actions.prompter(model.mix.pacing) : null,
+    model.director && actions.director ? directorPanel(model.director, actions.director) : null,
     model.part1 ? part1Section(model.part1, actions.part1 ?? {}) : null,
   ].filter(Boolean);
   if (model.needsShotList) {

@@ -341,3 +341,68 @@ test("i2vReady", async () => {
   const ok = await i2vReady(host, i2vSettings().comfy);
   assert.deepEqual(ok, { ok: true, why: "" });
 });
+
+// ---- text to image (line drawings) ----
+import { t2iReady, t2iConfig } from "../js/tools/comfyui.js";
+const T2I_WF = "S:\\Youtube video ideas\\ComfyUI workflows\\drawing_t2i.json";
+const PNG_OUT = FILM + "\\studio\\media\\HF-01_t1.png";
+const t2iWf = () => ({ 1: { inputs: { text: "" } }, 2: { inputs: { seed: 0 } }, 3: { inputs: { filename_prefix: "x" } }, 4: { inputs: { width: 0, height: 0 } } });
+const t2iSettings = (t = {}) => mkSettings({ t2i: { workflow: T2I_WF, nodes: { prompt: ["1", "text"], seed: ["2", "seed"], output: ["3", "filename_prefix"], width: ["4", "width"], height: ["4", "height"] }, ...t } });
+const ljob = (o = {}) => job({ assetId: "HF-01", take: 1, input: { kind: "lineart", prompt: "a lighthouse", out: PNG_OUT, ...o } });
+const drawSetup = () => {
+  const t = setup({ settings: t2iSettings(), history: [hist({ outputs: { 3: { images: [{ filename: "drawing_00001_.png", subfolder: "drawings" }] } } })] });
+  t.host.files.set(T2I_WF, JSON.stringify(t2iWf()));
+  t.host.files.set(DEFAULT_SETTINGS.comfy.outputDir + "\\drawings\\drawing_00001_.png", "PNGBYTES");
+  t.host.dirs.add(DEFAULT_SETTINGS.comfy.outputDir + "\\drawings");
+  return t;
+};
+
+test("comfy line art saves a png without ffmpeg", async () => {
+  const t = drawSetup();
+  const r = await t.runner.start(ljob(), t.ctx);
+  assert.equal(r.file, PNG_OUT);
+  assert.equal(new TextDecoder().decode(await t.host.fs.read(PNG_OUT)), "PNGBYTES");
+  assert.equal(t.host.files.has(DEFAULT_SETTINGS.comfy.outputDir + "\\drawings\\drawing_00001_.png"), true, "ComfyUI's own file stays");
+  assert.ok(!t.spawns.some((s) => s.cmd === "ffmpeg"));
+  assert.ok(!t.spawns.some((s) => s.args.some((a) => String(a).includes("/upload/image"))), "no picture goes up");
+  const body = JSON.parse(t.bodies[0]);
+  assert.match(body.prompt[3].inputs.filename_prefix, /^drawings\/sixmin_Film_A_HF-01_t1_\d+$/);
+  assert.equal(body.prompt[1].inputs.text, "a lighthouse");
+  assert.equal(body.prompt[2].inputs.seed, 1073741824);
+  assert.equal(body.prompt[4].inputs.width, 0, "the template keeps its own size");
+  assert.equal(t.host.files.has(PNG_OUT + ".part"), false);
+});
+
+test("comfy line art: refuses without the drawing workflow or a .png path", async () => {
+  const t = setup({ settings: t2iSettings() }); // no drawing_t2i.json on disk
+  await assert.rejects(t.runner.start(ljob(), t.ctx), /^Error: Set up the drawing workflow \(see Probe\): drawing_t2i.json isn't in ComfyUI workflows/);
+  const t2 = drawSetup();
+  await assert.rejects(t2.runner.start(ljob({ out: FILM + "\\studio\\media\\HF-01_t1.mp4" }), t2.ctx), /no \.png output path/);
+  const t3 = setup({ settings: t2iSettings({ nodes: { seed: ["2", "seed"] } }) });
+  t3.host.files.set(T2I_WF, JSON.stringify(t2iWf()));
+  await assert.rejects(t3.runner.start(ljob(), t3.ctx), /comfy\.t2i\.nodes needs prompt and output/);
+});
+
+test("t2iReady and t2iConfig", async () => {
+  const host = new FakeHost();
+  const c = t2iSettings().comfy;
+  assert.equal((await t2iReady(host, c)).ok, false);
+  host.files.set(T2I_WF, "{}");
+  assert.equal((await t2iReady(host, c)).ok, true);
+  assert.equal((await t2iReady(host, { ...c, t2i: { workflow: T2I_WF, nodes: {} } })).ok, false);
+  const plain = t2iConfig(c);
+  assert.deepEqual([plain.workflow, plain.url, "width" in plain.nodes, "height" in plain.nodes], [T2I_WF, c.url, false, false]);
+  const half = t2iConfig({ ...c, t2i: { ...c.t2i, width: 1344 } });
+  assert.equal("width" in half.nodes, false, "one side alone isn't enough");
+  const cfg = t2iConfig({ ...c, t2i: { ...c.t2i, width: 1344, height: 768 } });
+  assert.deepEqual([cfg.width, cfg.height, cfg.nodes.width, cfg.nodes.height], [1344, 768, ["4", "width"], ["4", "height"]]);
+});
+
+test("comfy line art uses the explicit drawing size when set", async () => {
+  const t = setup({ settings: t2iSettings({ width: 1344, height: 768 }), history: [hist({ outputs: { 3: { images: [{ filename: "drawing_00001_.png", subfolder: "drawings" }] } } })] });
+  t.host.files.set(T2I_WF, JSON.stringify(t2iWf()));
+  t.host.files.set(DEFAULT_SETTINGS.comfy.outputDir + "\\drawings\\drawing_00001_.png", "PNGBYTES");
+  await t.runner.start(ljob(), t.ctx);
+  const b = JSON.parse(t.bodies[0]).prompt[4].inputs;
+  assert.deepEqual([b.width, b.height], [1344, 768]);
+});

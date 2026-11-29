@@ -143,3 +143,41 @@ test("saved jobs: a moved-aside file is reported by its new name", async () => {
   await readSavedJobs(host, FILE, { onMovedAside: (name) => ok.push(name) });
   assert.deepEqual(ok, []);
 });
+
+test("the job watcher is told this computer's name: its own film's lost jobs are marked, the other's are not", async () => {
+  for (const [runner, want] of [["LAPTOP", "interrupted"], ["DESKTOP", "running"]]) {
+    const host = new FakeHost();
+    await host.fs.mkdir(A);
+    const first = await openFilm(host, A);
+    await first.update((d) => {
+      d.director = { on: true, paused: false, runner };
+      d.assets = [{ id: "HF-01", kind: "broll", tool: "higgsfield", takes: [{ n: 1, status: "running", jobId: "gone", at: 1 }], chosen: 1, approved: false }];
+    });
+    const session = makeFilmSession({ host, jobs: makeJobs(host, {}), computer: "LAPTOP" });
+    await session.open(A);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(JSON.parse(await host.fs.read(A + "\\studio\\state.json", "utf8")).assets[0].takes[0].status, want, runner);
+    session.close();
+  }
+});
+
+test("after this computer takes a film over, sync() looks at its jobs again: the other computer's busy takes are lost here", async () => {
+  const host = new FakeHost();
+  await host.fs.mkdir(A);
+  const first = await openFilm(host, A);
+  await first.update((d) => {
+    d.director = { on: true, paused: false, runner: "DESKTOP" };
+    d.assets = [{ id: "HF-01", kind: "broll", tool: "higgsfield", takes: [{ n: 1, status: "running", jobId: "desk-1", at: 1 }], chosen: 1, approved: false }];
+  });
+  const session = makeFilmSession({ host, jobs: makeJobs(host, {}), computer: "LAPTOP" });
+  const store = await session.open(A);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(store.state.assets[0].takes[0].status, "running");
+  await store.update((d) => { d.director.runner = "LAPTOP"; }); // the takeover
+  session.sync();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(store.state.assets[0].takes[0].status, "interrupted");
+  assert.equal(store.state.assets[0].takes[0].error, "Lost track of this job");
+  session.close();
+  session.sync(); // nothing open: nothing to do
+});

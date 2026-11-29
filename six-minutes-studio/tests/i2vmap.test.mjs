@@ -166,3 +166,62 @@ test("setupAnimate: Jon's pick of prompt box is saved", async () => {
   const raw = JSON.parse(await host.fs.read(R + "\\.studio-settings.json", "utf8"));
   assert.deepEqual(raw.comfy.i2v.nodes.prompt, ["90:99", "text"]);
 });
+
+// ---- drawings (text-to-image) ----
+import { readFileSync } from "node:fs";
+import { mapT2i, setupDrawing } from "../js/i2vmap.js";
+import { t2iReady } from "../js/tools/comfyui.js";
+const t2i = () => JSON.parse(readFileSync(new URL("./fixtures/comfy_t2i_api.json", import.meta.url), "utf8"));
+const T2I = R + "\\ComfyUI workflows\\drawing_t2i.json";
+
+test("mapT2i finds prompt, output and seed in a Flux-style export", () => {
+  assert.deepEqual(mapT2i(t2i()).nodes, {
+    prompt: ["6", "text"], output: ["9", "filename_prefix"], seed: ["31", "seed"], width: ["27", "width"], height: ["27", "height"],
+  });
+});
+
+test("mapT2i refuses a workflow with Load Image", () => {
+  assert.throws(() => mapT2i(ltx()), { message: "This workflow takes a picture in. Use a text-to-image template for drawings." });
+});
+
+test("mapT2i: a video saver isn't a drawing saver; the prompt box can be picked by hand like Animate", () => {
+  const noPic = t2i(); noPic["9"] = { class_type: "SaveVideo", inputs: { filename_prefix: "v", video: ["8", 0] } };
+  assert.throws(() => mapT2i(noPic), /no box that saves a picture/);
+  assert.throws(() => mapT2i({ nodes: [], links: [] }), { message: MSG_UI_FORMAT });
+  const two = t2i(); two["40"] = { class_type: "CLIPTextEncode", inputs: { text: "another note here", clip: ["11", 0] } }; two["41"] = { class_type: "X", inputs: { positive: ["40", 0] } };
+  assert.throws(() => mapT2i(two), (e) => e.message === MSG_WHICH_PROMPT && e.choices.length === 2);
+  assert.equal(mapT2i(two, { prompt: ["40", "text"] }).nodes.prompt.join(), "40,text");
+});
+
+test("setupDrawing saves only comfy.t2i, and the drawing row turns ready", async () => {
+  const host = new FakeHost();
+  await host.fs.mkdir(R + "\\ComfyUI workflows");
+  await host.fs.write(R + "\\.studio-settings.json", JSON.stringify({ comfy: { i2v: { seconds: 4 } }, mixMusicDb: -24 }));
+  await host.fs.write(T2I, JSON.stringify(t2i()));
+  assert.equal((await t2iReady(host, (await loadSettings(host, R)).comfy)).ok, false);
+  assert.match(await setupDrawing(host, R, T2I), /prompt: box 6, output: box 9/);
+  const raw = JSON.parse(await host.fs.read(R + "\\.studio-settings.json", "utf8"));
+  assert.deepEqual(raw.comfy.i2v, { seconds: 4 });
+  assert.equal(raw.mixMusicDb, -24);
+  assert.equal(raw.comfy.t2i.workflow, undefined);
+  assert.equal((await t2iReady(host, (await loadSettings(host, R)).comfy)).ok, true);
+  await assert.rejects(setupDrawing(host, R, R + "\\nope.json"), /text-to-image template/);
+});
+
+test("findExports with mapT2i offers only text-to-image exports", async () => {
+  const host = new FakeHost();
+  const D = "C:\\Users\\Jon\\Downloads";
+  await host.fs.mkdir(D);
+  await host.fs.write(D + "\\flux.json", JSON.stringify(t2i()));
+  await host.fs.write(D + "\\ltx i2v.json", JSON.stringify(ltx()));
+  assert.deepEqual(await findExports(host, [D], mapT2i), [D + "\\flux.json"]);
+  assert.deepEqual(await findExports(host, [D]), [D + "\\ltx i2v.json"]);
+});
+
+test("mapT2i: the size comes from the latent box, not another box with width and height", () => {
+  const wf = t2i();
+  const first = { "1": { class_type: "ImageScale", inputs: { width: 512, height: 512, image: ["8", 0] } } };
+  assert.deepEqual(mapT2i({ ...first, ...wf }).nodes.width, ["27", "width"]);
+  const noLatent = { ...wf }; noLatent["27"] = { class_type: "SizePicker", inputs: { width: 1024, height: 1024 } };
+  assert.deepEqual(mapT2i(noLatent).nodes.width, ["27", "width"], "falls back to the first sized box");
+});

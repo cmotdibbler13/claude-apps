@@ -15,25 +15,29 @@ const NOT_PROMPT = new Set(["filename_prefix", "image", "format", "codec", "type
 const FILE_LIKE = /\.(safetensors|ckpt|pt|pth|bin|gguf|sft|onnx|png|jpe?g|webp|json|mp4)$/i;
 export const MSG_WHICH_PROMPT = "Studio can't tell which box holds the prompt. Pick the one with your motion description:";
 
-// Pure: the API-format workflow → { nodes, lengthUnit? }. Throws a plain message when a needed box is missing or unclear.
-export function mapI2v(wf, opts = {}) {
+// The workflow's boxes as [id, node]; refuses ComfyUI's ordinary save and anything that isn't a workflow.
+function boxesOf(wf) {
   if (isObj(wf) && Array.isArray(wf.nodes) && Array.isArray(wf.links)) throw new Error(MSG_UI_FORMAT);
   const all = isObj(wf) ? Object.entries(wf).filter(([, n]) => isObj(n) && typeof n.class_type === "string" && isObj(n.inputs)) : [];
   if (!all.length) throw new Error("This file isn't a ComfyUI workflow.");
-  const ins = (n) => n.inputs;
+  return all;
+}
 
-  // The picture: one Load Image box.
-  const loaders = all.filter(([, n]) => /LoadImage/i.test(n.class_type) && typeof ins(n).image === "string");
-  if (!loaders.length) throw new Error("The workflow has no Load Image box for the drawing. Use an image-to-video (i2v) template.");
-  if (loaders.length > 1) throw new Error("The workflow has more than one Load Image box, so Studio can't tell which one takes the drawing.");
+// The first mapped input holding a number, trying each name in turn.
+const firstNum = (all, names) => {
+  for (const k of names) for (const [id, n] of all) if (num(n.inputs[k])) return [id, k];
+  return null;
+};
 
+// Shared by the animate and drawing set-ups. all: the workflow's boxes as [id, node]; pick: Jon's chosen [id, input].
+function findPrompt(all, pick) {
   // The prompt: a box holding typed text (a "text" or "prompt" input, or any input holding a sentence),
   // picked by where it leads: the one that reaches a "positive" input first, else the one that doesn't reach
   // a "negative" one. A template that hides its parts in a group box can wire it through several boxes.
-  // opts.prompt (Jon's pick from the choices) wins.
+  // pick (Jon's choice from the choices) wins.
   const texts = [];
   for (const [id, n] of all) {
-    for (const [k, v] of Object.entries(ins(n))) {
+    for (const [k, v] of Object.entries(n.inputs)) {
       if (typeof v !== "string" || NOT_PROMPT.has(k) || FILE_LIKE.test(v.trim())) continue;
       if (k === "text" || k === "prompt" || (/\s/.test(v.trim()) && v.trim().length >= 8)) texts.push({ ref: [id, k], text: v });
     }
@@ -44,7 +48,7 @@ export function mapI2v(wf, opts = {}) {
     for (let depth = 0; depth < 6 && level.length; depth++) {
       const names = [], next = [];
       for (const [cid, n] of all) {
-        for (const [k, v] of Object.entries(ins(n))) {
+        for (const [k, v] of Object.entries(n.inputs)) {
           if (!isLink(v) || !level.includes(String(v[0]))) continue;
           names.push(k);
           if (!seen.has(String(cid))) { seen.add(String(cid)); next.push(String(cid)); }
@@ -57,7 +61,7 @@ export function mapI2v(wf, opts = {}) {
     return null;
   };
   let prompt = null;
-  const chosen = opts.prompt && texts.find((t) => t.ref[0] === String(opts.prompt[0]) && t.ref[1] === opts.prompt[1]);
+  const chosen = pick && texts.find((t) => t.ref[0] === String(pick[0]) && t.ref[1] === pick[1]);
   if (chosen) prompt = chosen.ref;
   else {
     const sides = texts.map((t) => ({ ...t, side: side(t.ref[0]) }));
@@ -70,6 +74,20 @@ export function mapI2v(wf, opts = {}) {
       throw Object.assign(new Error(choices.length ? MSG_WHICH_PROMPT : "The workflow has no prompt box."), choices.length ? { choices } : {});
     }
   }
+  return prompt;
+}
+
+// Pure: the API-format workflow → { nodes, lengthUnit? }. Throws a plain message when a needed box is missing or unclear.
+export function mapI2v(wf, opts = {}) {
+  const all = boxesOf(wf);
+  const ins = (n) => n.inputs;
+
+  // The picture: one Load Image box.
+  const loaders = all.filter(([, n]) => /LoadImage/i.test(n.class_type) && typeof ins(n).image === "string");
+  if (!loaders.length) throw new Error("The workflow has no Load Image box for the drawing. Use an image-to-video (i2v) template.");
+  if (loaders.length > 1) throw new Error("The workflow has more than one Load Image box, so Studio can't tell which one takes the drawing.");
+
+  const prompt = findPrompt(all, opts.prompt);
 
   // The output: the box that saves the video (a still-image saver only when nothing else saves).
   const savers = all.filter(([, n]) => typeof ins(n).filename_prefix === "string");
@@ -79,10 +97,7 @@ export function mapI2v(wf, opts = {}) {
   if (outs.length > 1) throw new Error("The workflow saves in more than one place, so Studio can't tell which file is the clip.");
 
   const nodes = { image: [loaders[0][0], "image"], prompt, output: [outs[0][0], "filename_prefix"] };
-  const first = (names) => {
-    for (const k of names) for (const [id, n] of all) if (num(ins(n)[k])) return [id, k];
-    return null;
-  };
+  const first = (names) => firstNum(all, names);
   const seed = first(["noise_seed", "seed"]);
   if (seed) nodes.seed = seed;
   // Size and length: the box that has width and height (with length when it has one).
@@ -100,31 +115,61 @@ export function mapI2v(wf, opts = {}) {
   return lengthUnit ? { nodes, lengthUnit } : { nodes };
 }
 
-const NAMES = { image: "picture", prompt: "prompt", output: "output", seed: "seed", width: "size", length: "length", fps: "frame rate" };
-
-// Reads the export at path, maps it and saves comfy.i2v; returns a line saying what it found.
-export async function setupAnimate(host, root, path, { now, prompt } = {}) {
-  let text;
-  try { text = await host.fs.read(path, "utf8"); }
-  catch { throw new Error(`There's no workflow at ${path} yet. In ComfyUI open the image-to-video template, run it once, then use Workflow → Export (API) and save it there.`); }
-  let wf;
-  try { wf = JSON.parse(text); } catch { throw new Error(`${path} isn't a ComfyUI workflow.`); }
-  const { nodes, lengthUnit } = mapI2v(wf, { prompt });
-  const raw = await readSettingsFile(host, root);
-  const comfy = isObj(raw.comfy) ? raw.comfy : {};
-  const old = isObj(comfy.i2v) ? comfy.i2v : {};
-  const i2v = { ...old, nodes };
-  if (lengthUnit) i2v.lengthUnit = lengthUnit; else delete i2v.lengthUnit;
-  const usual = join(root, "ComfyUI workflows", "animate_i2v.json");
-  if (path.toLowerCase() !== usual.toLowerCase()) i2v.workflow = path; else delete i2v.workflow;
-  await writeSettings(host, root, { ...raw, comfy: { ...comfy, i2v } }, now);
-  const found = Object.entries(NAMES).filter(([k]) => nodes[k]).map(([k, label]) => `${label}: box ${nodes[k][0]}`);
-  return `Set up. Found ${found.join(", ")}.`;
+// Pure: a text-to-image workflow → { nodes } for the drawings: prompt, the box that saves a still image,
+// seed and size. A Load Image box means it is the wrong kind of template.
+export function mapT2i(wf, opts = {}) {
+  const all = boxesOf(wf);
+  if (all.some(([, n]) => /LoadImage/i.test(n.class_type) && typeof n.inputs.image === "string")) {
+    throw new Error("This workflow takes a picture in. Use a text-to-image template for drawings.");
+  }
+  const prompt = findPrompt(all, opts.prompt);
+  const savers = all.filter(([, n]) => typeof n.inputs.filename_prefix === "string" && /image/i.test(n.class_type) && !VIDEO_SAVER.test(n.class_type));
+  if (!savers.length) throw new Error("The workflow has no box that saves a picture.");
+  if (savers.length > 1) throw new Error("The workflow saves in more than one place, so Studio can't tell which file is the drawing.");
+  const nodes = { prompt, output: [savers[0][0], "filename_prefix"] };
+  const seed = firstNum(all, ["noise_seed", "seed"]);
+  if (seed) nodes.seed = seed;
+  const sized = all.filter(([, n]) => num(n.inputs.width) && num(n.inputs.height));
+  const box = sized.find(([, n]) => /Latent/i.test(n.class_type)) ?? sized[0];
+  if (box) { nodes.width = [box[0], "width"]; nodes.height = [box[0], "height"]; }
+  return { nodes };
 }
 
-// Image-to-video exports Jon may have saved: .json files in these folders that are API exports with a
-// Load Image box, newest first (at most five). ComfyUI Desktop saves Export (API) into Downloads.
-export async function findExports(host, dirs) {
+const NAMES = { image: "picture", prompt: "prompt", output: "output", seed: "seed", width: "size", length: "length", fps: "frame rate" };
+
+const described = (nodes) => `Set up. Found ${Object.entries(NAMES).filter(([k]) => nodes[k]).map(([k, label]) => `${label}: box ${nodes[k][0]}`).join(", ")}.`;
+
+// Reads the export at path, maps it and saves the result as comfy[key]; returns a line saying what it found.
+async function setupWorkflow(host, root, path, now, { key, usual, template, map, extra }) {
+  let text;
+  try { text = await host.fs.read(path, "utf8"); }
+  catch { throw new Error(`There's no workflow at ${path} yet. In ComfyUI open the ${template} template, run it once, then use Workflow \u2192 Export (API) and save it there.`); }
+  let wf;
+  try { wf = JSON.parse(text); } catch { throw new Error(`${path} isn't a ComfyUI workflow.`); }
+  const mapped = map(wf);
+  const raw = await readSettingsFile(host, root);
+  const comfy = isObj(raw.comfy) ? raw.comfy : {};
+  const section = { ...(isObj(comfy[key]) ? comfy[key] : {}), nodes: mapped.nodes };
+  extra?.(section, mapped);
+  if (path.toLowerCase() !== join(root, "ComfyUI workflows", usual).toLowerCase()) section.workflow = path; else delete section.workflow;
+  await writeSettings(host, root, { ...raw, comfy: { ...comfy, [key]: section } }, now);
+  return described(mapped.nodes);
+}
+
+// Animate: the image-to-video export, saved as comfy.i2v.
+export const setupAnimate = (host, root, path, { now, prompt } = {}) => setupWorkflow(host, root, path, now, {
+  key: "i2v", usual: "animate_i2v.json", template: "image-to-video", map: (wf) => mapI2v(wf, { prompt }),
+  extra: (i2v, { lengthUnit }) => { if (lengthUnit) i2v.lengthUnit = lengthUnit; else delete i2v.lengthUnit; },
+});
+
+// Drawings: the text-to-image export, saved as comfy.t2i.
+export const setupDrawing = (host, root, path, { now, prompt } = {}) => setupWorkflow(host, root, path, now, {
+  key: "t2i", usual: "drawing_t2i.json", template: "text-to-image", map: (wf) => mapT2i(wf, { prompt }),
+});
+
+// Exports Jon may have saved: .json files in these folders that are API exports map accepts (image-to-video
+// by default; pass mapT2i for drawings), newest first (at most five). ComfyUI Desktop saves Export (API) into Downloads.
+export async function findExports(host, dirs, map = mapI2v) {
   const out = [];
   for (const dir of dirs) {
     let names = [];
@@ -135,10 +180,10 @@ export async function findExports(host, dirs) {
       try {
         const st = await host.fs.stat(path);
         if (st.size > 2_000_000) continue;
-        try { mapI2v(JSON.parse(await host.fs.read(path, "utf8"))); }
-        catch (e) { if (!e.choices) throw e; } // the prompt is picked by hand: still an image-to-video export
+        try { map(JSON.parse(await host.fs.read(path, "utf8"))); }
+        catch (e) { if (!e.choices) throw e; } // the prompt is picked by hand: still a matching export
         out.push({ path, at: st.mtimeMs ?? 0 });
-      } catch { /* not an image-to-video API export */ }
+      } catch { /* not a matching API export */ }
     }
   }
   return out.sort((a, b) => b.at - a.at).slice(0, 5).map((x) => x.path);

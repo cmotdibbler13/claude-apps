@@ -8,6 +8,7 @@ button:focus-visible,textarea:focus-visible{outline:2px solid var(--tide);outlin
 .top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;padding:14px max(5vw,16px,env(safe-area-inset-right,0px)) 14px max(5vw,16px,env(safe-area-inset-left,0px));background:var(--s1);border-bottom:1px solid var(--rule)}
 .brand{font-weight:400;font-size:17px;letter-spacing:.02em;margin-right:auto}
 .brand b{font-weight:500;color:var(--brass)}
+.brand .ver{font-size:11px;letter-spacing:.08em;color:var(--mut);margin-left:6px}
 .nav{display:flex;flex-wrap:wrap;gap:6px}
 .nav button{background:none;border:1px solid var(--rule);padding:7px 12px;font-size:12px;font-weight:500;letter-spacing:.16em;text-transform:uppercase;color:var(--mut)}
 .nav button[aria-selected=true]{border-color:var(--brass);color:var(--brass);background:var(--s2)}
@@ -423,3 +424,14 @@ textarea{width:100%;background:var(--s0);color:var(--ink);border:1px solid var(-
 .aadd{margin-top:12px}
 .aadd .row{align-items:center}
 .amsg{margin:0;font-size:14px;color:var(--tide)}
+.director .dsteps{list-style:none;margin:12px 0;padding:0}
+.director .dstep{font-size:13px;color:var(--mut)}
+.director .dstep.waiting{color:var(--brass)}
+.director .dstep.done{color:var(--lw)}
+.director .dst{display:inline-block;min-width:110px;font-size:11px;letter-spacing:.12em;text-transform:uppercase}
+.director .dstop{border-top:1px solid var(--rule);padding-top:12px}
+.director .dsheet{list-style:none;margin:0;padding:0}
+.director .dclip{border-bottom:1px solid var(--rule);padding:10px 0}
+.director .dcard,.director .dportraits{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:6px 0}
+.director .dbadge{font-size:11px;letter-spacing:.1em;text-transform:uppercase;border:1px solid var(--brass);color:var(--brass);padding:1px 6px}
+.director .dnote,.director .dceil{background:var(--s1);color:var(--ink);border:1px solid var(--rule);padding:6px 8px;font:inherit}

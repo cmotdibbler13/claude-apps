@@ -247,6 +247,38 @@ test("Autocue join check passes when the join files match Studio's copy; missing
   assert.equal(noLine.install, true);
 });
 
+test("Drawing workflow row says Set it up until mapped", async () => {
+  const host = new FakeHost();
+  host.spawnScript((cmd, args, o, p) => { p.out("{}"); p.exit(0); });
+  host.fs.list = async () => [];
+  const wf = "S:\\Youtube video ideas\\ComfyUI workflows\\drawing_t2i.json";
+  const get = async (s) => (await runChecks(host, () => {}, s)).find((r) => r.name === "Drawing workflow");
+  const names = makeChecks(comfySettings()).map((c) => c.name);
+  assert.equal(names[names.indexOf("Animate workflow") + 1], "Drawing workflow");
+  const miss = await get(comfySettings({ t2i: { workflow: wf, nodes: {} } }));
+  assert.equal(miss.ok, false);
+  assert.equal(miss.neutral, true);
+  assert.match(miss.detail, /Not set up \(only needed for line drawings with ComfyUI\)/);
+  assert.deepEqual(fixesFor(miss).map((x) => [x.type, x.label]), [["drawing", "Set it up\u2026"]]);
+  host.files.set(wf, "{}");
+  const ok = await get(comfySettings({ t2i: { workflow: wf, nodes: { prompt: ["1", "text"], output: ["3", "filename_prefix"] } } }));
+  assert.equal(ok.ok, true);
+  assert.deepEqual(fixesFor({ name: "Drawing workflow", ok: true, detail: "ready" }), []);
+  assert.deepEqual(fixesFor({ name: "Drawing workflow", neutral: true, onDesktop: true }), []);
+});
+
+test("Drawing workflow: Set it up calls setupDrawing, then Probe runs again", () => withDom(async () => {
+  const calls = [];
+  let reran = 0;
+  const setup = { drawingPath: () => "S:\\x\\drawing_t2i.json", drawingCandidates: async () => ["C:\\Users\\Jon\\Downloads\\flux.json"],
+    setupDrawing: async (p) => { calls.push(p); return "Set up. Found prompt: box 6."; } };
+  const panel = await drawingPanel(setup, async () => { reran++; });
+  assert.match(textOf(panel), /text-to-image template/);
+  await press(byText(panel, "C:\\Users\\Jon\\Downloads\\flux.json"));
+  assert.deepEqual(calls, ["C:\\Users\\Jon\\Downloads\\flux.json"]);
+  assert.equal(reran, 1);
+}));
+
 test("Animate workflow row: ready, or says what is missing", async () => {
   const host = new FakeHost();
   host.spawnScript((cmd, args, o, p) => { p.out("{}"); p.exit(0); });
@@ -348,7 +380,7 @@ test("Pronunciations: passes when the file exists, else a warning (not a failure
 });
 
 // ---- Task 7: this computer, project folder, fix buttons ----
-import { fixesFor, choicePatch, roleLine, saveRoot, choosePanel, animatePanel, mountProbe, probeRow, ROLE_QUESTION, ON_DESKTOP, GRAPHICS_ROWS, ROLE_RESTART } from "../js/ui/probe.js";
+import { fixesFor, choicePatch, roleLine, saveRoot, choosePanel, animatePanel, drawingPanel, mountProbe, probeRow, ROLE_QUESTION, ON_DESKTOP, GRAPHICS_ROWS, ROLE_RESTART } from "../js/ui/probe.js";
 import { GET_IT } from "../js/findtools.js";
 
 function withDom(fn) {
@@ -399,7 +431,7 @@ test("the project folder row replaces the two root rows and passes with the path
 });
 
 test("on a laptop the graphics rows are neutral On the desktop and aren't run; Set up here anyway runs one", async () => {
-  assert.deepEqual(GRAPHICS_ROWS, ["Blender", "ComfyUI", "Animate workflow", "Stable Audio"]);
+  assert.deepEqual(GRAPHICS_ROWS, ["Blender", "ComfyUI", "Animate workflow", "Drawing workflow", "Stable Audio"]);
   const host = new FakeHost();
   const spawned = [];
   host.spawnScript((cmd, args, o, p) => { spawned.push(cmd); p.out("ok"); p.exit(0); });

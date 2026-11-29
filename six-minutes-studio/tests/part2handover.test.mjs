@@ -136,3 +136,11 @@ test("rendered file index: On camera line with mute text and path; checkFiles sk
   await assert.doesNotReject(checkFiles(new FakeHost(), [{ group: "Score", label: "x", path: "S:\\nowhere\\mix_settings.json", extra: true }]));
   await assert.rejects(checkFiles(new FakeHost(), [{ group: "Score", label: "x", path: "S:\\nowhere\\a.wav" }]), /^Error: Missing file: S:\\nowhere\\a\.wav$/);
 });
+
+test("facts: a library take says it came from the B-roll library", () => {
+  const a = args();
+  a.state.assets[0].takes.push(take(3, "S:\\Youtube video ideas\\B-roll library\\clips\\x\\a.mp4", { tool: "library", libraryId: "BR-007" }));
+  a.state.assets[0].chosen = 3;
+  const f = handoverFacts(a);
+  assert.equal(f.ids.find((i) => i.label === "HF-01 take 3").value, "from the B-roll library, BR-007");
+});

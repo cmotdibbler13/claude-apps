@@ -6,7 +6,8 @@ import { watchJobs } from "./redo.js";
 
 const keyOf = (dir) => String(dir).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 
-export function makeFilmSession({ host, jobs, open = openFilm, watch = watchJobs, onSaved = () => {}, onSaveError = () => {} }) {
+// computer: this computer's name, for the job watcher (a film Claude runs on another computer is left alone).
+export function makeFilmSession({ host, jobs, computer, open = openFilm, watch = watchJobs, onSaved = () => {}, onSaveError = () => {} }) {
   let seq = 0;
   let inflight = null; // { key, promise }
   let current = null; // { key, dir, store, unwatch }
@@ -43,12 +44,14 @@ export function makeFilmSession({ host, jobs, open = openFilm, watch = watchJobs
         const store = await storeFor(dir);
         if (my !== seq) return null; // a later open (or close) won: never subscribe this store
         current?.unwatch();
-        current = { key, dir: store.dir, store, unwatch: watch({ host, store, jobs, onError: (m) => onSaveError(m, store.dir) }) };
+        current = { key, dir: store.dir, store, unwatch: watch({ host, store, jobs, computer, onError: (m) => onSaveError(m, store.dir) }) };
         return store;
       })().finally(() => { if (inflight?.promise === promise) inflight = null; });
       inflight = { key, promise };
       return promise;
     },
+    // The open film's takes are checked against this computer's jobs again (after a takeover, when no job changed).
+    sync() { current?.unwatch?.sync?.(); },
     close() {
       seq++;
       inflight = null;
