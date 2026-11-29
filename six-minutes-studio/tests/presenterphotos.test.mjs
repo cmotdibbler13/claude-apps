@@ -48,3 +48,16 @@ test("refusals: none, more than two, not a picture, unreadable settings (left un
   assert.equal(await bad.fs.read(SET, "utf8"), "{ not json");
   assert.equal(await bad.fs.exists(`${ROOT}\\${PHOTO_DIR}\\a.jpg`), false);
 });
+
+test("a settings file the server marks hidden (EPERM on open for writing) is still saved, via a temp file and rename", async () => {
+  const h = await setup({ autocueDir: "C:\\a" });
+  const write = h.fs.write.bind(h.fs);
+  h.fs.write = async (p, ...rest) => {
+    if (p === SET && (await h.fs.exists(SET))) throw Object.assign(new Error(`EPERM: operation not permitted, open '${SET}'`), { code: "EPERM" });
+    return write(p, ...rest);
+  };
+  const paths = await savePresenterPhotos(h, ROOT, [pic("me.jpg")]);
+  const s = JSON.parse(await h.fs.read(SET, "utf8"));
+  assert.deepEqual(s.presenter, { photos: paths });
+  assert.equal(s.autocueDir, "C:\\a");
+});
