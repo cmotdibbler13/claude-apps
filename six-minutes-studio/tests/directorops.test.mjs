@@ -468,3 +468,22 @@ test("a tool Jon switched by hand is his: markTool records it and take never swi
   await assert.rejects(ops.take({ op: "take", id: "HF-01", tool: "comfyui" }), { message: "HF-01 is set to Higgsfield by you, so Claude leaves it." });
   assert.deepEqual(calls, [["startTake", "HF-01"]]);
 });
+
+// Taken over while briefly unseen: this computer's copy still says it runs the film. chargeRedo and markTool read
+// the film again first, then refuse, writing nothing (R16).
+test("a taken-over computer's chargeRedo and markTool refuse after reading the film again", async () => {
+  for (const press of [(ops) => ops.chargeRedo("HF-01"), (ops) => ops.markTool("HF-01")]) {
+    const t = await setup((d) => {
+      d.assets = [shot()];
+      Object.assign(d.director, { ceiling: 50, estimates: { shots: { "HF-01": 5 }, clips: {} } });
+    });
+    const laptop = await openFilm(t.host, DIR);
+    await laptop.update((d) => { d.director.runner = "LAPTOP"; d.director.spent = 33; });
+    const disk = () => t.host.fs.read(DIR + "\\studio\\state.json", "utf8");
+    const before = await disk();
+    const { ops } = opsFor(t, {}, { computer: ME });
+    await assert.rejects(press(ops), { message: "Claude is running this film on LAPTOP." });
+    assert.equal(await disk(), before);
+    assert.equal(t.store.state.director.spent, 33);
+  }
+});

@@ -637,3 +637,56 @@ test("library clip is refused for anything that is not a picture", async () => {
   const { ctx } = await setup([hf({ kind: "presenter" })], idle);
   await assert.rejects(useLibraryClip(ctx, "HF-01", { id: "BR-1", file: "S:\\lib\\a.mp4" }), /isn't a picture/);
 });
+
+// Two computers (R16): each keeps its own job list, so a film Claude runs on the other computer has busy takes
+// whose jobs this computer never had. They are the other computer's, not lost.
+const busyTakes = () => [hf({ takes: [{ n: 1, prompt: "p", status: "running", jobId: "desk-1", at: 1 }, { n: 2, prompt: "p", status: "queued", jobId: "desk-2", at: 2 }], chosen: 1 })];
+const onDisk = async (host) => JSON.parse(await host.fs.read(DIR + "\\studio\\state.json", "utf8"));
+
+test("the laptop opening a film the desktop runs leaves the desktop's queued and running takes alone", async () => {
+  const host = new FakeHost();
+  await host.fs.mkdir(DIR);
+  const desk = await openFilm(host, DIR);
+  await desk.update((d) => { d.assets = busyTakes(); d.director = { on: true, paused: false, runner: "DESKTOP" }; });
+  const laptop = await openFilm(host, DIR);
+  const jobs = makeJobs(host, { runners: idle }); // the laptop's own list: none of the desktop's jobs
+  watchJobs({ host, store: laptop, jobs, computer: "LAPTOP" });
+  await tick();
+  // A job event on the laptop (another film's job) syncs again: still untouched.
+  jobs.add({ film: "S:\\Youtube video ideas\\Film B", assetId: "HF-09", take: 1, tool: "higgsfield", input: {} });
+  await tick();
+  const disk = await onDisk(host);
+  assert.deepEqual(disk.assets[0].takes.map((t) => [t.status, t.error ?? null]), [["running", null], ["queued", null]]);
+  assert.deepEqual(laptop.state.assets[0].takes.map((t) => t.status), ["running", "queued"]);
+  assert.ok(!(await laptop.readLog()).some((l) => /Lost track/.test(l.text)));
+});
+
+test("a director started on the desktop after the laptop opened the film: the laptop reads it again before writing", async () => {
+  const host = new FakeHost();
+  await host.fs.mkdir(DIR);
+  const laptop = await openFilm(host, DIR);
+  const jobs = makeJobs(host, { runners: idle });
+  watchJobs({ host, store: laptop, jobs, computer: "LAPTOP" });
+  await tick();
+  const desk = await openFilm(host, DIR);
+  await desk.update((d) => { d.assets = busyTakes(); d.director = { on: true, paused: false, runner: "DESKTOP" }; });
+  // The laptop's copy is old, but would it write, it reads the film first and sees the desktop runs it.
+  await laptop.update((d) => { d.assets = busyTakes(); });
+  await desk.update((d) => { d.assets = busyTakes(); d.director = { on: true, paused: false, runner: "DESKTOP" }; });
+  jobs.add({ film: "S:\\Youtube video ideas\\Film B", assetId: "HF-09", take: 1, tool: "higgsfield", input: {} });
+  await tick();
+  const disk = await onDisk(host);
+  assert.deepEqual(disk.assets[0].takes.map((t) => t.status), ["running", "queued"]);
+  assert.equal(disk.director.runner, "DESKTOP");
+});
+
+test("a film Claude runs on this computer, or that no director runs, still has lost jobs marked", async () => {
+  for (const director of [{ on: true, paused: false, runner: "DESKTOP" }, { on: false, runner: "LAPTOP" }, undefined]) {
+    const { store, host, jobs } = await setup(busyTakes(), idle);
+    if (director) await store.update((d) => { d.director = director; });
+    watchJobs({ host, store, jobs, computer: "desktop" }); // names match whatever their case
+    await tick();
+    const disk = await onDisk(host);
+    assert.deepEqual(disk.assets[0].takes.map((t) => [t.status, t.error]), [["interrupted", "Lost track of this job"], ["interrupted", "Lost track of this job"]], JSON.stringify(director));
+  }
+});

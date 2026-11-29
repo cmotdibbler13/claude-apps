@@ -466,7 +466,7 @@ async function loadRoot() {
     });
     const saved = await readSavedJobs(host, file, { onMovedAside: (name) => { app.movedAside = { name }; } });
     app.session = makeFilmSession({
-      host, jobs: app.jobs, onSaved: () => { render(); kickDirector(); },
+      host, jobs: app.jobs, computer: app.computer, onSaved: () => { render(); kickDirector(); },
       onSaveError: (message, film) => { app.stateError = message ? { film, message } : null; render(); },
     });
     app.jobs.onChange((list) => { onJobsChanged(list); render(); kickDirector(); });
@@ -1333,7 +1333,9 @@ const directorActions = {
   carryOn: directorAction(({ d }) => d.carryOn()),
   raise: directorAction(({ d }, by) => d.raise(by)),
   approveStop: directorAction(({ d }, kind, opts) => d.approveStop(kind, opts)),
-  takeOver: directorAction(({ d }) => d.takeOver()),
+  // Once the film is this computer's, its takes are checked against this computer's jobs: a take the other
+  // computer was making (no job here) is marked lost, as for any film run here.
+  takeOver: directorAction(async ({ d }) => { await d.takeOver(); app.session?.sync(); }),
   useScore: directorAction(({ ops }, n) => ops.useScore(n)),
   usePortrait: directorAction(async ({ ops }, n) => { await ops.usePortrait(n); forgetClipEstimates(); }),
   // Two more portraits cost credits: like Make portraits, an unknown cost asks for a second press.

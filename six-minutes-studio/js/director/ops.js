@@ -52,6 +52,12 @@ export function makeOps(deps) {
   // Each op takes the film's ctx once and uses it throughout, so every write lands on the film it started on.
   const assetIn = (ctx, id) => (ctx.store.state.assets ?? []).find((a) => a.id === id && !a.removedAt);
   const need = (ctx, id) => { const a = assetIn(ctx, id); if (!a) throw new Error(`${id} isn't in the review any more.`); return a; };
+  // Jon's panel presses read the film again first (a computer briefly unseen may have been taken over), then
+  // refuse on a film another computer runs (R16).
+  const readAgain = async (ctx) => { if (typeof ctx.store.reload === "function") await ctx.store.reload(); };
+  const notOther = (d) => {
+    if (deps.computer && d?.runner && d.runner !== deps.computer) throw new Error(`Claude is running this film on ${d.runner}.`);
+  };
   const dir = (ctx, fn) => ctx.store.update((s) => { if (!s.director) throw new Error("Claude isn't making this film."); fn(s.director); });
   const addAuto = (d, id) => { d.autoApproved = [...new Set([...(d.autoApproved ?? []), id])]; };
   const pickOf = (ctx, id) => ctx.store.state.director?.picks?.[id] ?? null;
@@ -377,7 +383,9 @@ export function makeOps(deps) {
     // Jon switched a shot's tool on its Review card: the director's takes use that tool from now on.
     async markTool(id) {
       const ctx = c();
+      await readAgain(ctx);
       if (!ctx.store.state.director) return;
+      notOther(ctx.store.state.director);
       await dir(ctx, (d) => { d.toolBy = { ...(d.toolBy ?? {}), [id]: "jon" }; });
     },
 
@@ -388,11 +396,12 @@ export function makeOps(deps) {
     // The result carries refund(): the spend comes back off this same film, whichever film is open by then.
     async chargeRedo(id) {
       const ctx = c();
+      await readAgain(ctx);
       const d = ctx.store.state.director;
       const a = need(ctx, id);
       const free = { go: true, cost: 0, refund: async () => {} };
+      if (d?.on) notOther(d);
       if (!d?.on || a.tool !== "higgsfield") return free;
-      if (deps.computer && d.runner && d.runner !== deps.computer) throw new Error(`Claude is running this film on ${d.runner}.`);
       const kind = a.kind === "presenter" ? "clips" : "shots";
       // A cost not asked yet (or cleared by Carry on) is asked now; asking is free.
       if (!Object.prototype.hasOwnProperty.call(d.estimates?.[kind] ?? {}, id)) await ops.estimateOne({ id });

@@ -330,7 +330,7 @@ Before you start: update Studio, then close and reopen it. Do the steps on the d
 **E. Stop 2: the contact sheet**
 13. The panel stops at **Stop 2: the contact sheet**. Each shot has its line, Claude's chosen take, a runner-up, and Claude's reason ("Claude: …"). A shot that uses a library clip is marked **From the library**, a Higgsfield one **Higgsfield**, and one that couldn't be made **Couldn't be made**.
 14. On a shot with a runner-up, press **Swap**. The chosen take and the runner-up trade places.
-15. On another shot, type a note in the box ("What should change?") and press **Redo with a note**. The button stays greyed until you type something. While the new take is being made, **Approve the pictures** is greyed and says "Waiting for HF-…'s new take", and the panel goes to **Working**. When the take is done the panel is back at Stop 2 with the whole sheet, the redone shot showing its new take.
+15. On another shot, type a note in the box ("What should change?") and press **Redo with a note**. The button stays greyed until you type something. Right after the press **Approve the pictures** is greyed and says "Waiting for HF-…'s new take"; a moment later the panel goes to **Working** (the sheet goes away) while the new take is made. When the take is done, Stop 2 comes back with the whole sheet, the redone shot showing its new take.
 16. If a shot has **Use the library clip** (Claude found a library clip, but the chosen take isn't it), press it to use that clip instead.
 17. Press **Approve the pictures**. Claude makes the mix again with the sound effects.
 
@@ -357,7 +357,7 @@ Before you start: update Studio, then close and reopen it. Do the steps on the d
 
 **K. The laptop**
 29. Open the same film on the laptop (with the project folder on the server). The panel is read-only: it says **Claude is running this film on** and the desktop's name. It lists the steps and, at a stop, "Waiting for you:" and the stop's name. There are no approve buttons. It reads the film again about every 30 seconds, so the steps keep up with the desktop.
-30. Close Studio on the desktop and wait about two minutes. The laptop's panel now shows **Run it here instead** (only once the desktop isn't seen: pausing on the desktop doesn't make it show). Press it. The laptop reads the film again, takes over and carries on, and its panel has the buttons. Open Studio on the desktop again: it is now the read-only one, and it does nothing to the film.
+30. Close Studio on the desktop and wait about two minutes. The laptop's panel now shows **Run it here instead** (only once the desktop isn't seen: pausing on the desktop doesn't make it show). Press it. The laptop reads the film again, takes over and carries on, and its panel has the buttons. Open Studio on the desktop again and open the film: it is now the read-only one. It changes nothing in the film by itself: no step runs there, and its own job list never marks the laptop's takes (or any take of this film) as failed or "Lost track of this job". A picture the desktop was still making when it closed may finish and leave its file in the film's media folder, but its take stays as the laptop has it. (On the laptop, takes the desktop was making when it closed show "Lost track of this job" once the laptop has taken over.)
 
 **L. Nothing was lost**
 31. Open the film's folder. The shot list, scores, mix, pictures, clips and the Part 2 handover are all there. Nothing you had before was changed or deleted, and a redone take sits beside the old one, which is still in the folder.

@@ -12,8 +12,9 @@
 // state stays as it is. Jon's actions refuse on the other computer: only the computer that started it runs a film.
 // takeOver() moves a film to this computer only when its computer isn't seen (runnerSeen(name), from presence), so a
 // film is never stranded on a computer that is off, and never taken from one that is working on it (R13). Each pass,
-// and takeOver, first reads the film again from disk (store.reload): a film the other computer took over is left
-// alone, with nothing saved. An op that fails after stop() (the film was closed under it) doesn't pause the film: it
+// takeOver and each of Jon's presses (start, carryOn, skip, raise, approveStop) first reads the film again from disk
+// (store.reload): a film the other computer took over (or started since this copy was read) is left alone, with
+// nothing saved (R16). An op that fails after stop() (the film was closed under it) doesn't pause the film: it
 // carries on from its saved state when the film is opened again.
 // A saved stop that the plan has moved on from (Jon redid a shot at Stop 2, so Claude waits for the new take) is
 // cleared; the ceiling stop holds until Raise, Carry on or Skip this one.
@@ -44,6 +45,9 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
     const runner = s.director?.runner;
     if (runner && runner !== computer) throw new Error(`Claude is running this film on ${runner}.`);
   };
+  // Each press reads the film again first: a computer that was briefly unseen and taken over (or a copy read before
+  // the other computer pressed start) refuses instead of writing from its old copy (R16).
+  const freshMine = async () => { await readAgain(store); mine(store.state); };
 
   function kick() {
     if (!ready()) return running ? loop : Promise.resolve();
@@ -134,6 +138,7 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
   const carryOnKicking = () => { kick().catch((e) => say(`Claude stopped working on the film: ${e?.message || String(e)}`)); };
 
   async function start() {
+    await freshMine();
     stopped = false;
     lastRun = null;
     await store.update((s) => {
@@ -150,6 +155,7 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
 
   // At an unknown cost (raiseFor), Carry on asks that cost again: its estimate is cleared so the plan re-prices it.
   async function carryOn() {
+    await freshMine();
     lastRun = null;
     let forId = null;
     await store.update((s) => {
@@ -174,6 +180,7 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
 
   // At an unknown cost: leave that shot, clip or cue for Stop 2 (director.skipped) and carry on.
   async function skip() {
+    await freshMine();
     await store.update((s) => {
       mine(s);
       const d = s.director;
@@ -188,6 +195,7 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
 
   // Jon raises the ceiling at a ceiling stop. A bad number throws and nothing is saved.
   async function raise(by) {
+    await freshMine();
     await store.update((s) => {
       mine(s);
       s.director = raiseCeiling(s.director, by);
@@ -197,6 +205,7 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
   }
 
   async function approveStop(kind, opts) {
+    await readAgain(store);
     const d = store.state.director;
     if (!d) throw new Error("Claude isn't making this film.");
     mine(store.state);
@@ -243,11 +252,14 @@ export function makeDirector({ store, ops, gatherView, computer, now = Date.now,
 }
 
 // The read-only panel on the computer that isn't running the film: every `every` ms (30 s) the film is read again
-// while another computer runs it, and onChange() is called when something changed (the app renders). Returns stop().
+// while another computer runs it, or while no director runs it (so a director started on the other computer shows
+// here, read-only, and this computer never offers a second start from its old copy), and onChange() is called when
+// something changed (the app renders). Not while this computer runs it (each pass reads it). Returns stop().
 export function watchReadOnly({ store, computer, onChange, every = 30000, setTimer = setInterval, clearTimer = clearInterval }) {
   const tick = async () => {
     const d = store.state?.director;
-    if (!d?.on || !d.runner || d.runner === computer) return;
+    // Read while another computer runs the film, and while no director runs it (the other computer may press start).
+    if (d?.on && d.runner === computer) return;
     const before = JSON.stringify(store.state);
     try { await store.reload(); } catch { return; }
     if (JSON.stringify(store.state) !== before) onChange();

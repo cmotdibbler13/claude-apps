@@ -246,7 +246,16 @@ export async function jobRemoved(host, job, store) {
 // state.json only when some take actually changes (progress alone never writes).
 export const LOST = "Lost track of this job";
 
-function applyJobs(d, dir, list, lines, pending) {
+// Claude runs this film on the other computer (on, runner set, not this one). Each computer keeps its own job list,
+// so that computer's queued and running takes have no job here: they are its, not lost (R16).
+const runOnOther = (d, computer) => {
+  const r = d.director;
+  return !!(r?.on && r.runner && String(r.runner).toLowerCase() !== String(computer ?? "").toLowerCase());
+};
+
+function applyJobs(d, dir, list, lines, pending, computer) {
+  // A film the other computer runs is left exactly as it is: its takes, picks and spend are that computer's to save.
+  if (runOnOther(d, computer)) return false;
   // Latest job per (asset, take): a retry replaces the earlier failed one.
   const film = filmKey(dir);
   const latest = new Map();
@@ -299,8 +308,10 @@ const doneKeys = (d) => {
   return keys;
 };
 
+// ctx.computer: this computer's name. A film Claude runs on another computer is never changed here; before a write
+// the film is read again from disk, so a director started there since this copy was read is seen first.
 export function watchJobs(ctx) {
-  const { store, jobs, onError = () => {} } = ctx;
+  const { store, jobs, onError = () => {}, computer } = ctx;
   let chain = Promise.resolve();
   let queued = false;
   // One clip-audio check at a time; a request while one runs makes it run once more afterwards.
@@ -318,13 +329,18 @@ export function watchJobs(ctx) {
   };
   const run = async () => {
     queued = false;
-    if (!applyJobs(structuredClone(store.state), store.dir, jobs.list(), [], store.pending)) return;
+    const would = () => applyJobs(structuredClone(store.state), store.dir, jobs.list(), [], store.pending, computer);
+    if (!would()) return;
+    if (typeof store.reload === "function") {
+      try { await store.reload(); } catch { /* an unreadable file keeps this copy, as reload itself does */ }
+      if (!would()) return;
+    }
     const lines = [];
     const before = doneKeys(store.state);
     try {
       await store.update((d) => {
         lines.length = 0;
-        applyJobs(d, store.dir, jobs.list(), lines, store.pending);
+        applyJobs(d, store.dir, jobs.list(), lines, store.pending, computer);
       });
     } catch (e) {
       console.error(`Couldn't save ${store.dir} state`, e);
@@ -342,7 +358,10 @@ export function watchJobs(ctx) {
   };
   const off = jobs.onChange(sync);
   sync();
-  return off;
+  // off.sync(): look again with no job change (this computer has just taken the film over from the other one).
+  const stop = () => off();
+  stop.sync = sync;
+  return stop;
 }
 
 export async function approve(ctx, assetId) {

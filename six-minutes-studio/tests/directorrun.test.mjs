@@ -493,3 +493,68 @@ test("the read-only panel reads the film again every 30 s while the other comput
   stop();
   assert.equal(cleared, true);
 });
+
+// A computer that was briefly unseen and taken over: its copy of the film still says it runs it. Its panel presses
+// read the film again first, so they refuse and write nothing (R16).
+async function takenOver(director, fill) {
+  const host = new FakeHost();
+  await host.fs.mkdir(DIR);
+  const store = await openFilm(host, DIR);
+  await store.update((d) => { d.director = director; fill?.(d); });
+  const laptop = await openFilm(host, DIR);
+  await laptop.update((d) => { d.director.runner = "LAPTOP"; d.director.spent = 33; });
+  const disk = () => host.fs.read(DIR + "\\studio\\state.json", "utf8");
+  return { store, disk, before: await disk() };
+}
+
+test("a taken-over computer's approveStop, raise, carryOn and skip refuse after reading the film again", async () => {
+  const presses = [
+    [afterStop1({ stop: "sheet" }), (d) => d.approveStop("sheet")],
+    [afterStop1({ stop: "ceiling", raiseNeed: 30 }), (d) => d.raise(50)],
+    [afterStop1({ stop: "ceiling", raiseNeed: 30, paused: true }), (d) => d.carryOn()],
+    [afterStop1({ stop: "ceiling", raiseNeed: null, raiseFor: "HF-01" }), (d) => d.skip()],
+  ];
+  for (const [director, press] of presses) {
+    const { store, disk, before } = await takenOver(director, (s) => { s.assets = [shot({ takes: [{ n: 1, status: "done", file: "a.mp4", at: 5 }], chosen: 1 })]; });
+    const calls = [];
+    const { d } = make(store, { approveSheet: async () => { calls.push("sheet"); } });
+    await assert.rejects(press(d), { message: "Claude is running this film on LAPTOP." });
+    assert.deepEqual(calls, []);
+    assert.equal(await disk(), before);
+    assert.equal(store.state.director.runner, "LAPTOP");
+  }
+});
+
+test("the read-only panel reads the film while the director is off, and sees it start on the other computer", async () => {
+  const { watchReadOnly } = await import("../js/director/run.js");
+  const host = new FakeHost();
+  await host.fs.mkdir(DIR);
+  const store = await openFilm(host, DIR); // the laptop opened the film before the desktop pressed start
+  const desk = await openFilm(host, DIR);
+  let tick = null, changes = 0;
+  const stop = watchReadOnly({ store, computer: "LAPTOP", onChange: () => { changes++; }, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {} });
+  await tick();
+  assert.equal(changes, 0);
+  await desk.update((d) => { d.director = startDirector(d, { runner: "DESKTOP", now: 1 }); });
+  await tick();
+  assert.equal(changes, 1);
+  assert.equal(store.state.director.runner, "DESKTOP");
+  assert.equal(store.state.director.on, true);
+  // So the laptop's own start press is refused, never a second director from its old copy.
+  const { d } = make(store, {}, { computer: "LAPTOP" });
+  await assert.rejects(d.start(), { message: "Claude is running this film on DESKTOP." });
+  stop();
+});
+
+test("a start press on a stale copy reads the film first: a director started on the other computer is never replaced", async () => {
+  const host = new FakeHost();
+  await host.fs.mkdir(DIR);
+  const store = await openFilm(host, DIR); // the laptop's copy, from before the desktop pressed start
+  const desk = await openFilm(host, DIR);
+  await desk.update((d) => { d.director = { ...startDirector(d, { runner: "DESKTOP", now: 1 }), spent: 12 }; });
+  const { d } = make(store, {}, { computer: "LAPTOP" });
+  await assert.rejects(d.start(), { message: "Claude is running this film on DESKTOP." });
+  const disk = JSON.parse(await host.fs.read(DIR + "\\studio\\state.json", "utf8"));
+  assert.equal(disk.director.runner, "DESKTOP");
+  assert.equal(disk.director.spent, 12);
+});
