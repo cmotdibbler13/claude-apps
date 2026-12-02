@@ -275,7 +275,7 @@ function findAppBrowser() {
 async function afterUpdate() {
   if (process.platform !== "win32") return;
   const v = await localVersion(HERE).catch(() => null);
-  const marker = path.join(STORE, "app-version.txt");
+  const marker = path.join(HERE, ".setup-done");  // per copy of the app, not per computer
   if (!v || (await fsp.readFile(marker, "utf8").catch(() => "")).trim() === v) return;
   for (const f of await fsp.readdir(HERE).catch(() => [])) {
     if (!/\.(cmd|vbs)$/i.test(f)) continue;
