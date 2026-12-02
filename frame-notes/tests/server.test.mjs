@@ -72,3 +72,23 @@ test("other websites can't save notes or start an update", async () => {
     assert.equal((await fetch(base + "/api/notes", { method: "POST", body, headers: { Origin: base } })).status, 200);
   } finally { server.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test("app mode: starts with no folder, opens one, and hears the window say goodbye", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  await fs.writeFile(path.join(dir, "clip.mp4"), Buffer.alloc(10));
+  let byes = 0, seen = 0, chosen = null;
+  const server = createServer(null, { pickFolder: async () => dir, onFolder: (r) => { chosen = r; }, onBye: () => byes++, onSeen: () => seen++ });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.equal((await (await fetch(base + "/api/info")).json()).root, null);
+    assert.equal((await fetch(base + "/api/videos")).status, 409);
+    const r = await (await fetch(base + "/api/open-folder", { method: "POST" })).json();
+    assert.equal(r.changed, true);
+    assert.equal(chosen, path.resolve(dir));
+    assert.deepEqual((await (await fetch(base + "/api/videos")).json()).map((v) => v.path), ["clip.mp4"]);
+    await fetch(base + "/api/bye", { method: "POST" });
+    assert.equal(byes, 1);
+    assert.ok(seen >= 4);
+  } finally { server.close(); await fs.rm(dir, { recursive: true, force: true }); }
+});

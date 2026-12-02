@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Frame Notes</title>
+<link rel="icon" href="/favicon.ico">
 <style>
   :root {
     --bg: #111214; --panel: #1a1c1f; --panel2: #222529; --line: #2f3338; --text: #e8e6e1; --dim: #9a9fa6;
@@ -39,6 +40,10 @@
   .composer textarea { width: 100%; height: 76px; resize: vertical; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
   .composer .row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; gap: 6px; }
   .composer .tc { color: var(--amber); font-variant-numeric: tabular-nums; font-size: 12px; }
+  .welcome { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: var(--bg); text-align: center; padding: 20px; }
+  .welcome h2 { margin: 0; color: var(--amber); font-size: 22px; }
+  .welcome p { margin: 0 0 6px; color: var(--dim); max-width: 420px; }
+  .welcome button { font-size: 15px; padding: 8px 18px; }
   .msg { position: absolute; inset: auto 12px 12px 12px; background: rgba(0,0,0,.8); padding: 10px; border-radius: 6px; color: var(--amber); display: none; }
   .controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .readout { font-variant-numeric: tabular-nums; color: var(--amber); min-width: 190px; }
@@ -76,6 +81,7 @@
     <header>
       <h1>Frame Notes</h1>
       <select id="picker" aria-label="Video"></select>
+      <button id="openFolder" title="Choose a different film folder">Open folder…</button>
       <span class="folder" id="folder"></span>
       <span class="ver"><span id="ver"></span> <button id="upd" title="Check GitHub for a newer version of Frame Notes">Check for updates</button></span>
     </header>
@@ -85,6 +91,7 @@
         <div id="pins"></div>
       </div>
       <div class="msg" id="msg"></div>
+      <div class="welcome" id="welcome"><h2>Frame Notes</h2><p>Choose a film folder to start. Every video in it and its subfolders will be listed.</p><button id="openBig" class="on">Open folder…</button></div>
     </div>
     <div class="bar" id="bar" title="Click to jump"><div class="fill" id="fill"></div><div class="head" id="head"></div></div>
     <div class="controls">
@@ -131,8 +138,15 @@ async function api(path, opts) {
 
 async function init() {
   const info = await api("/api/info");
-  $("folder").textContent = info.root;
-  document.title = "Frame Notes · " + info.name;
+  // Start clean: this also runs after Open folder.
+  closeComposer(); v.removeAttribute("src"); v.load(); cur = null; doc = { notes: [] }; videos = []; showMsg("");
+  $("picker").innerHTML = ""; render();
+  $("folder").textContent = info.root || "";
+  $("folder").title = info.root || "";
+  document.title = info.name ? "Frame Notes · " + info.name : "Frame Notes";
+  $("welcome").style.display = info.root ? "none" : "flex";
+  $("picker").style.display = info.root ? "" : "none";
+  if (!info.root) return;
   videos = await api("/api/videos");
   if (!videos.length) { showMsg("No videos found in this folder (mp4, mov, webm, m4v, mkv)."); return; }
   const want = new URLSearchParams(location.search).get("video");
@@ -161,7 +175,7 @@ async function load(rel) {
 }
 
 v.addEventListener("loadedmetadata", () => { doc.duration = v.duration; drawBar(); });
-v.addEventListener("error", () => showMsg("The browser can't play this file. Try an mp4 (H.264) copy."));
+v.addEventListener("error", () => v.getAttribute("src") && showMsg("The browser can't play this file. Try an mp4 (H.264) copy."));
 v.addEventListener("play", () => { $("play").textContent = "❚❚ Pause"; closeComposer(); });
 v.addEventListener("pause", () => { $("play").textContent = "▶ Play"; });
 v.addEventListener("timeupdate", tick);
@@ -340,6 +354,24 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "[") jump(-1);
   else if (e.key === "Escape") closeComposer();
 });
+
+// ---- choosing a folder ----
+async function openFolder() {
+  const b = [$("openFolder"), $("openBig")];
+  b.forEach((x) => { x.disabled = true; });
+  const old = $("openFolder").textContent; $("openFolder").textContent = "Choosing…";
+  try {
+    const r = await api("/api/open-folder", { method: "POST" });
+    if (r.changed) { history.replaceState(null, "", "/"); await init(); }
+  } catch (e) { showMsg("Couldn't open that folder: " + e.message); }
+  finally { b.forEach((x) => { x.disabled = false; }); $("openFolder").textContent = old; }
+}
+$("openFolder").onclick = openFolder;
+$("openBig").onclick = openFolder;
+
+// ---- keep the app running while this window is open, and let it stop when the window closes ----
+setInterval(() => { fetch("/api/ping").catch(() => {}); }, 20000);
+window.addEventListener("pagehide", () => { navigator.sendBeacon("/api/bye"); });
 
 // ---- updates ----
 let latest = null;

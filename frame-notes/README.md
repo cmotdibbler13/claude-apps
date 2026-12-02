@@ -8,7 +8,7 @@ It runs on your own computer only. Nothing is uploaded.
 
 - **Windows, Mac or Linux** with [Node.js](https://nodejs.org) 18 or later (the LTS version is fine). Nothing else to install.
 - **ffprobe** (part of ffmpeg) is optional. With it, Frame Notes reads each video's exact frame rate. Without it, it assumes 30 fps.
-- **Chrome or Edge.** Videos must be ones a browser can play: H.264 mp4, webm and most m4v. ProRes `.mov` layers can't be played, so open an mp4 render instead.
+- **Microsoft Edge** (on every Windows 11 PC) or Chrome: Frame Notes opens in its own app window through it. Videos must be ones a browser can play: H.264 mp4, webm and most m4v. ProRes `.mov` layers can't be played, so open an mp4 render instead.
 
 ## Install (Windows)
 
@@ -30,10 +30,10 @@ To remove Frame Notes: run `Install-Shortcuts.ps1 -Remove` in its folder, then d
 
 ## Use it
 
-- **Windows:** open the **Frame Notes** shortcut and choose a film folder (it starts at the last one you used). Or drag a folder or a single video onto `Frame Notes.cmd` in the app folder.
-- **Any system:** `node server.mjs "<folder or video>"`. Optional: `--port 4870` and `--no-open`.
-
-Your browser opens on the page. A black window stays open while you review; close it when you're done.
+- **Windows:** open the **Frame Notes** shortcut. It opens in its own window with its own taskbar button, on the last folder you used. **Open folder…** (top left) switches to another film folder at any time. You can also drop a folder or a video onto the shortcut.
+- **Close the window when you're done.** Frame Notes stops by itself a few seconds later; nothing is left running.
+- **Any system:** `node server.mjs "<folder or video>"` opens it in your normal browser. Add `--app` for the app window, `--port 4870` or `--no-open` if needed.
+- **If something goes wrong:** drag a folder onto `Frame Notes.cmd` in the app folder. That runs it the old way, in your browser with a black window that shows what's happening.
 
 The dropdown lists every video in the folder and its subfolders (newest first), with how many open notes each has.
 

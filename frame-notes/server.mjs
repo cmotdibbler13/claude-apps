@@ -9,6 +9,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -98,15 +99,24 @@ function probe(file) {
 
 // ---------- server ----------
 
-export function createServer(root, { onUpdated = () => {} } = {}) {
-  const notesDir = path.join(root, "review_notes");
-  const snapDir = path.join(notesDir, "snapshots");
+/**
+ * root: the folder being reviewed (null = none chosen yet).
+ * onUpdated: called after a successful update (the launcher restarts us).
+ * pickFolder: shows a folder picker and resolves to the chosen folder or null.
+ * onFolder: called with the new folder whenever it changes.
+ * onSeen / onBye: the app window is still open / has just closed (heartbeat for app mode).
+ */
+export function createServer(root, { onUpdated = () => {}, pickFolder = async () => null, onFolder = () => {}, onSeen = () => {}, onBye = () => {} } = {}) {
+  const state = { root: root ? path.resolve(root) : null };
+  const notesDir = () => path.join(state.root, "review_notes");
+  const snapDir = () => path.join(notesDir(), "snapshots");
+  const needRoot = () => { if (!state.root) throw Object.assign(new Error("No folder is open yet."), { code: 409 }); return state.root; };
 
   async function readAllNotes() {
     const all = [];
-    for (const f of await fsp.readdir(notesDir).catch(() => [])) {
+    for (const f of await fsp.readdir(notesDir()).catch(() => [])) {
       if (!f.endsWith(".notes.json")) continue;
-      try { all.push(JSON.parse(await fsp.readFile(path.join(notesDir, f), "utf8"))); } catch { /* skip broken */ }
+      try { all.push(JSON.parse(await fsp.readFile(path.join(notesDir(), f), "utf8"))); } catch { /* skip broken */ }
     }
     return all;
   }
@@ -149,9 +159,23 @@ export function createServer(root, { onUpdated = () => {} } = {}) {
       const p = url.pathname;
       // Only this page may save notes or update the app: refuse requests sent by other websites.
       if (req.method === "POST" && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return send(res, 403, { error: "not allowed" });
+      onSeen();
       if (req.method === "GET" && (p === "/" || p === "/index.html")) return serveFile(req, res, path.join(HERE, "public", "index.html"));
       if (req.method === "GET" && p.startsWith("/static/")) return serveFile(req, res, safeJoin(path.join(HERE, "public"), p.slice(8)));
-      if (req.method === "GET" && p === "/api/info") return send(res, 200, { root, name: path.basename(root), version: await localVersion(HERE).catch(() => "?") });
+      if (req.method === "GET" && p === "/favicon.ico") return serveFile(req, res, path.join(HERE, "frame-notes.ico"));
+      if (req.method === "GET" && p === "/api/ping") return send(res, 200, { ok: true });
+      if (req.method === "POST" && p === "/api/bye") { onBye(); return send(res, 200, { ok: true }); }
+      if (req.method === "GET" && p === "/api/info")
+        return send(res, 200, { root: state.root, name: state.root ? path.basename(state.root) : null, version: await localVersion(HERE).catch(() => "?") });
+      if (req.method === "POST" && p === "/api/open-folder") {
+        const dir = await pickFolder();
+        if (!dir) return send(res, 200, { changed: false, root: state.root });
+        const st = await fsp.stat(dir).catch(() => null);
+        if (!st || !st.isDirectory()) return send(res, 400, { error: "That folder can't be opened." });
+        state.root = path.resolve(dir);
+        onFolder(state.root);
+        return send(res, 200, { changed: true, root: state.root, name: path.basename(state.root) });
+      }
       if (req.method === "GET" && p === "/api/version") {
         const local = await localVersion(HERE).catch(() => "0");
         try { const remote = await remoteVersion(); return send(res, 200, { local, remote, newer: isNewer(remote, local) }); }
@@ -168,79 +192,168 @@ export function createServer(root, { onUpdated = () => {} } = {}) {
         return;
       }
       if (req.method === "GET" && p === "/api/videos") {
-        const vids = await listVideos(root);
+        const vids = await listVideos(needRoot());
         const all = await readAllNotes();
         for (const v of vids) { const d = all.find((x) => x.video === v.path); v.open = d ? d.notes.filter((n) => n.status !== "done").length : 0; v.total = d ? d.notes.length : 0; }
         return send(res, 200, vids);
       }
-      if (req.method === "GET" && p === "/media") return serveFile(req, res, safeJoin(root, url.searchParams.get("path")));
-      if (req.method === "GET" && p === "/api/probe") return send(res, 200, (await probe(safeJoin(root, url.searchParams.get("video")))) || {});
+      if (req.method === "GET" && p === "/media") return serveFile(req, res, safeJoin(needRoot(), url.searchParams.get("path")));
+      if (req.method === "GET" && p === "/api/probe") return send(res, 200, (await probe(safeJoin(needRoot(), url.searchParams.get("video")))) || {});
       if (req.method === "GET" && p === "/api/notes") {
-        const rel = url.searchParams.get("video"); safeJoin(root, rel);
-        const f = path.join(notesDir, notesName(rel));
+        const rel = url.searchParams.get("video"); safeJoin(needRoot(), rel);
+        const f = path.join(notesDir(), notesName(rel));
         const txt = await fsp.readFile(f, "utf8").catch(() => null);
         return send(res, 200, txt ? JSON.parse(txt) : { video: rel, notes: [] });
       }
       if (req.method === "POST" && p === "/api/notes") {
         const doc = JSON.parse(await body(req));
         if (!doc || typeof doc.video !== "string" || !Array.isArray(doc.notes)) return send(res, 400, { error: "bad notes" });
-        safeJoin(root, doc.video);
-        await fsp.mkdir(notesDir, { recursive: true });
+        safeJoin(needRoot(), doc.video);
+        await fsp.mkdir(notesDir(), { recursive: true });
         doc.updated = new Date().toISOString();
-        await writeAtomic(path.join(notesDir, notesName(doc.video)), JSON.stringify(doc, null, 2));
-        await writeAtomic(path.join(notesDir, "NOTES.md"), notesMarkdown(await readAllNotes()));
+        await writeAtomic(path.join(notesDir(), notesName(doc.video)), JSON.stringify(doc, null, 2));
+        await writeAtomic(path.join(notesDir(), "NOTES.md"), notesMarkdown(await readAllNotes()));
         return send(res, 200, { ok: true, updated: doc.updated });
       }
       if (req.method === "POST" && p === "/api/snapshot") {
         const { id, data } = JSON.parse(await body(req));
         if (!/^[\w-]{1,80}$/.test(String(id)) || !/^data:image\/jpeg;base64,/.test(String(data))) return send(res, 400, { error: "bad snapshot" });
-        await fsp.mkdir(snapDir, { recursive: true });
-        await fsp.writeFile(path.join(snapDir, id + ".jpg"), Buffer.from(data.split(",")[1], "base64"));
+        needRoot();
+        await fsp.mkdir(snapDir(), { recursive: true });
+        await fsp.writeFile(path.join(snapDir(), id + ".jpg"), Buffer.from(data.split(",")[1], "base64"));
         return send(res, 200, { path: `snapshots/${id}.jpg` });
       }
-      if (req.method === "GET" && p.startsWith("/notes-files/")) return serveFile(req, res, safeJoin(notesDir, decodeURIComponent(p.slice(13))));
+      if (req.method === "GET" && p.startsWith("/notes-files/")) return serveFile(req, res, safeJoin((needRoot(), notesDir()), decodeURIComponent(p.slice(13))));
       send(res, 404, { error: "not found" });
     } catch (e) {
-      send(res, e.code === 403 ? 403 : e.code === 413 ? 413 : 500, { error: String(e.message || e) });
+      send(res, [403, 409, 413].includes(e.code) ? e.code : 500, { error: String(e.message || e) });
     }
   });
 }
 
 // ---------- command line ----------
 
+const STORE = path.join(process.env.LOCALAPPDATA || os.homedir(), "FrameNotes");
+const LAST_FOLDER = path.join(STORE, "last-folder.txt");
+
+async function lastFolder() {
+  const p = (await fsp.readFile(LAST_FOLDER, "utf8").catch(() => "")).replace(/^\uFEFF/, "").trim();
+  const st = p ? await fsp.stat(p).catch(() => null) : null;
+  return st && st.isDirectory() ? p : null;
+}
+async function rememberFolder(dir) {
+  await fsp.mkdir(STORE, { recursive: true }).catch(() => {});
+  await fsp.writeFile(LAST_FOLDER, dir, "utf8").catch(() => {});
+}
+
+/** The Windows folder picker (pick-folder.ps1), started from the app's Open folder button. */
+function pickFolderDialog() {
+  if (process.platform !== "win32") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile("powershell", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "pick-folder.ps1")],
+      { windowsHide: true, timeout: 30 * 60 * 1000 }, (err, stdout) => {
+        const lines = String(stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        resolve(err || !lines.length ? null : lines[lines.length - 1]);
+      });
+  });
+}
+
+/** Edge (on every Windows 11 PC), or Chrome, to show the page as its own app window. */
+function findAppBrowser() {
+  const pf86 = process.env["ProgramFiles(x86)"], pf = process.env.ProgramFiles, la = process.env.LOCALAPPDATA;
+  return [
+    pf86 && path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+    pf && path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+    pf && path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+    pf86 && path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+    la && path.join(la, "Google", "Chrome", "Application", "chrome.exe"),
+  ].filter(Boolean).find((f) => fs.existsSync(f));
+}
+
+/** First run of a new version on Windows: give launch files Windows line endings and point the existing
+ *  shortcuts (only ones that already open this copy) at the current launcher. Runs once per version. */
+async function afterUpdate() {
+  if (process.platform !== "win32") return;
+  const v = await localVersion(HERE).catch(() => null);
+  const marker = path.join(STORE, "app-version.txt");
+  if (!v || (await fsp.readFile(marker, "utf8").catch(() => "")).trim() === v) return;
+  for (const f of await fsp.readdir(HERE).catch(() => [])) {
+    if (!/\.(cmd|vbs)$/i.test(f)) continue;
+    const file = path.join(HERE, f), text = await fsp.readFile(file, "utf8"), fixed = text.replace(/\r?\n/g, "\r\n");
+    if (fixed !== text) await fsp.writeFile(file, fixed, "utf8");
+  }
+  await new Promise((resolve) => execFile("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "Install-Shortcuts.ps1"), "-RefreshOnly"],
+    { windowsHide: true, timeout: 60000 }, () => resolve()));
+  await fsp.mkdir(STORE, { recursive: true }).catch(() => {});
+  await fsp.writeFile(marker, v).catch(() => {});
+}
+
 async function main() {
+  afterUpdate().catch(() => {});
   const args = process.argv.slice(2);
-  let port = 4870, open = true, target = null, portFile = null;
+  let port = 4870, open = true, target = null, sessionFile = null, app = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--port") port = Number(args[++i]);
-    else if (args[i] === "--port-file") portFile = args[++i];
+    else if (args[i] === "--port-file") sessionFile = args[++i];
     else if (args[i] === "--no-open") open = false;
-    else target = args[i];
+    else if (args[i] === "--app") app = true;
+    else if (args[i].trim()) target = args[i];
   }
-  if (!target) { console.error('Usage: node server.mjs "<folder or video file>" [--port 4870] [--no-open]'); process.exit(1); }
-  target = path.resolve(target.replace(/^"|"$/g, ""));
-  const st = await fsp.stat(target).catch(() => null);
-  if (!st) { console.error("Not found: " + target); process.exit(1); }
-  const root = st.isDirectory() ? target : path.dirname(target);
-  const first = st.isDirectory() ? "" : path.basename(target);
 
-  // After an update the launcher starts us again with the same port file, so the open page finds us.
-  if (portFile) { const saved = Number(await fsp.readFile(portFile, "utf8").catch(() => "")); if (saved > 0) port = saved; }
-  const server = createServer(root, { onUpdated: () => process.exit(3) });
+  // The session file keeps the port and open folder, so after an update the restarted app
+  // comes back on the same address with the same folder and the open window just reloads.
+  let session = {};
+  if (sessionFile) {
+    const txt = await fsp.readFile(sessionFile, "utf8").catch(() => "");
+    try { session = JSON.parse(txt) || {}; } catch { if (Number(txt) > 0) session = { port: Number(txt) }; }
+  }
+  if (session.port > 0) port = session.port;
+
+  let root = null, first = "";
+  if (session.root) root = session.root;
+  else if (target) {
+    target = path.resolve(target.replace(/^"|"$/g, ""));
+    const st = await fsp.stat(target).catch(() => null);
+    if (st) { root = st.isDirectory() ? target : path.dirname(target); first = st.isDirectory() ? "" : path.basename(target); }
+    else if (!app) { console.error("Not found: " + target); process.exit(1); }
+  } else if (app) root = await lastFolder();
+  if (!root && !app) { console.error('Usage: node server.mjs "<folder or video file>" [--app] [--port 4870] [--no-open]'); process.exit(1); }
+  if (root) rememberFolder(root);
+
+  let used = port, lastSeen = Date.now(), byeTimer = null;
+  const saveSession = (r) => sessionFile && fsp.writeFile(sessionFile, JSON.stringify({ port: used, root: r })).catch(() => {});
+  const server = createServer(root, {
+    onUpdated: () => process.exit(3),
+    pickFolder: pickFolderDialog,
+    onFolder: (r) => { saveSession(r); rememberFolder(r); },
+    onSeen: () => { lastSeen = Date.now(); if (byeTimer) { clearTimeout(byeTimer); byeTimer = null; } },
+    // The window said goodbye: stop soon, unless it was only reloading (it pings again within seconds).
+    onBye: () => { if (app) byeTimer = setTimeout(() => process.exit(0), 8000); },
+  });
   const tryListen = (p, left) => new Promise((resolve, reject) => {
     server.once("error", (e) => (e.code === "EADDRINUSE" && left > 0 ? resolve(tryListen(p + 1, left - 1)) : reject(e)));
     server.listen(p, "127.0.0.1", () => resolve(p));
   });
-  const used = await tryListen(port, 20);
-  if (portFile) await fsp.writeFile(portFile, String(used)).catch(() => {});
+  used = await tryListen(port, 20);
+  await saveSession(root);
+  // App mode: if the window is gone without saying goodbye (closed while asleep, crashed), stop after a few minutes.
+  if (app) setInterval(() => { if (Date.now() - lastSeen > 4 * 60 * 1000) process.exit(0); }, 30 * 1000);
+
   const url = `http://127.0.0.1:${used}/${first ? "?video=" + encodeURIComponent(first) : ""}`;
-  console.log(`Frame Notes ${await localVersion(HERE).catch(() => "")} is open for: ${root}`);
-  console.log(`Notes are saved in:      ${path.join(root, "review_notes")}`);
+  console.log(`Frame Notes ${await localVersion(HERE).catch(() => "")} is open for: ${root || "(no folder yet)"}`);
+  if (root) console.log(`Notes are saved in:      ${path.join(root, "review_notes")}`);
   console.log(`Page: ${url}`);
-  console.log("Leave this window open while you review. Close it (or press Ctrl+C) when you're done.");
+  if (!app) console.log("Leave this window open while you review. Close it (or press Ctrl+C) when you're done.");
   if (open) {
-    const cmd = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
-    spawn(cmd[0], cmd[1], { stdio: "ignore", detached: true }).unref();
+    const browser = app && process.platform === "win32" ? findAppBrowser() : null;
+    if (browser) {
+      // Its own window and taskbar button, with its own small profile so it never mixes with your normal browsing.
+      spawn(browser, [`--app=${url}`, `--user-data-dir=${path.join(STORE, "window")}`, "--no-first-run", "--no-default-browser-check", "--window-size=1600,960"],
+        { stdio: "ignore", detached: true }).unref();
+    } else {
+      const cmd = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+      spawn(cmd[0], cmd[1], { stdio: "ignore", detached: true }).unref();
+    }
   }
 }
 

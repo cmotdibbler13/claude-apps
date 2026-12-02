@@ -2,13 +2,20 @@
 .SYNOPSIS
   Adds a "Frame Notes" shortcut to the Desktop and the Start menu (or with -Remove, deletes them),
   and draws frame-notes.ico for them. install.ps1 runs this; you can run it again at any time.
+  The shortcut opens Frame Notes in its own window (Frame Notes.vbs), with no console window.
+  -RefreshOnly (run by the app after an update) only rewrites shortcuts that already open this copy.
 #>
-param([switch]$Remove)
+param([switch]$Remove, [switch]$RefreshOnly)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $name = 'Frame Notes.lnk'
 $links = @((Join-Path ([Environment]::GetFolderPath('Desktop')) $name), (Join-Path ([Environment]::GetFolderPath('Programs')) $name))
 if ($Remove) { foreach ($l in $links) { if (Test-Path $l) { Remove-Item $l; Write-Host "Removed $l" } }; return }
+if ($RefreshOnly) {
+    $shell0 = New-Object -ComObject WScript.Shell
+    $links = @($links | Where-Object { (Test-Path $_) -and ($shell0.CreateShortcut($_).WorkingDirectory.TrimEnd('\') -eq $here.TrimEnd('\')) })
+    if (-not $links.Count) { return }
+}
 
 # The icon: a navy tile with a film frame in ink and an amber note pin, in the Six Minutes On... colours.
 $ico = Join-Path $here 'frame-notes.ico'
@@ -44,7 +51,8 @@ $shell = New-Object -ComObject WScript.Shell
 foreach ($l in $links) {
     New-Item -ItemType Directory -Force (Split-Path $l) | Out-Null
     $sc = $shell.CreateShortcut($l)
-    $sc.TargetPath = Join-Path $here 'Frame Notes.cmd'
+    $sc.TargetPath = Join-Path ([Environment]::GetFolderPath('System')) 'wscript.exe'
+    $sc.Arguments = '"' + (Join-Path $here 'Frame Notes.vbs') + '"'
     $sc.WorkingDirectory = $here
     $sc.IconLocation = "$ico,0"
     $sc.Description = 'Watch a film, click on any frame and leave a note for Claude Code'

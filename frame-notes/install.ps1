@@ -39,7 +39,7 @@ try {
         New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
         Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $f.download_url -OutFile $to
         # Windows batch files need Windows line endings (GitHub stores them with Unix ones).
-        if ($to -like '*.cmd') { [IO.File]::WriteAllText($to, ([IO.File]::ReadAllText($to) -replace "`r?`n", "`r`n")) }
+        if ($to -like '*.cmd' -or $to -like '*.vbs') { [IO.File]::WriteAllText($to, ([IO.File]::ReadAllText($to) -replace "`r?`n", "`r`n")) }
     }
     if (-not (Test-Path (Join-Path $stage 'VERSION'))) { throw 'The download looks incomplete; nothing was installed.' }
     New-Item -ItemType Directory -Force $dest | Out-Null
