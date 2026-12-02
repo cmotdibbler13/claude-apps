@@ -25,7 +25,9 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 }
 
 function Get-Files([string]$path) {
-    foreach ($it in Invoke-RestMethod -Headers $headers "https://api.github.com/repos/$repo/contents/$path`?ref=$branch") {
+    # Store the list first: Windows PowerShell 5.1 hands a directly-looped result over as one lump.
+    $items = Invoke-RestMethod -Headers $headers "https://api.github.com/repos/$repo/contents/$path`?ref=$branch"
+    foreach ($it in $items) {
         if ($it.type -eq 'dir') { Get-Files $it.path } elseif ($it.type -eq 'file') { $it }
     }
 }
