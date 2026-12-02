@@ -1,6 +1,6 @@
 {
   "name": "frame-notes",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Watch a film in the browser, click on any frame and leave a note for Claude Code to fix",
   "type": "module",
   "license": "MIT",

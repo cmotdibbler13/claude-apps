@@ -10,15 +10,27 @@ It runs on your own computer only. Nothing is uploaded.
 - **ffprobe** (part of ffmpeg) is optional. With it, Frame Notes reads each video's exact frame rate. Without it, it assumes 30 fps.
 - **Chrome or Edge.** Videos must be ones a browser can play: H.264 mp4, webm and most m4v. ProRes `.mov` layers can't be played, so open an mp4 render instead.
 
-## Get it on another computer
+## Install (Windows)
 
-1. On this repository's GitHub page, click **Code → Download ZIP**, then unzip it. Or, with git: `git clone https://github.com/cmotdibbler13/claude-apps.git`.
-2. The app is the `frame-notes` folder. Copy that folder wherever you like.
-3. To update later, download the ZIP again (your notes are kept with your films, not in this folder), or run `git pull`.
+Open **PowerShell** (Start menu, type "PowerShell") and paste this one line:
+
+```powershell
+irm https://raw.githubusercontent.com/cmotdibbler13/claude-apps/main/frame-notes/install.ps1 | iex
+```
+
+It downloads Frame Notes into `%LOCALAPPDATA%\Programs\Frame Notes` and adds a **Frame Notes** shortcut to your Desktop and Start menu. If Node.js is missing, it offers to install it for you (with winget). Run the same line again at any time to reinstall; your notes are never kept in the app folder, so they're safe.
+
+On a Mac or Linux, download the repository (**Code → Download ZIP**), and run `node server.mjs "<folder>"` in the `frame-notes` folder.
+
+## Updates
+
+The version number is at the top right of the page. When a newer version is on GitHub, the button next to it turns amber and says **Update to v…**. Click it: Frame Notes downloads the new version, restarts itself and reloads the page. Your notes stay where they are. You can also click **Check for updates** at any time.
+
+To remove Frame Notes: run `Install-Shortcuts.ps1 -Remove` in its folder, then delete the folder.
 
 ## Use it
 
-- **Windows:** double-click `Frame Notes.cmd` and choose a film folder. Or drag a folder or a single video onto `Frame Notes.cmd`.
+- **Windows:** open the **Frame Notes** shortcut and choose a film folder (it starts at the last one you used). Or drag a folder or a single video onto `Frame Notes.cmd` in the app folder.
 - **Any system:** `node server.mjs "<folder or video>"`. Optional: `--port 4870` and `--no-open`.
 
 Your browser opens on the page. A black window stays open while you review; close it when you're done.

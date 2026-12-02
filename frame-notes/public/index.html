@@ -21,6 +21,9 @@
   header { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   header h1 { font-size: 16px; margin: 0 6px 0 0; color: var(--amber); font-weight: 700; letter-spacing: .02em; }
   header select { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; max-width: min(640px, 70vw); }
+  .ver { margin-left: auto; display: flex; gap: 8px; align-items: center; color: var(--dim); font-size: 12px; white-space: nowrap; }
+  .ver button { font-size: 12px; padding: 3px 9px; }
+  .ver button.ready { border-color: var(--amber); color: #111; background: var(--amber); font-weight: 600; }
   .folder { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .stage { position: relative; flex: 1; min-height: 240px; background: #000; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
   .frame { position: relative; max-width: 100%; max-height: 100%; }
@@ -74,6 +77,7 @@
       <h1>Frame Notes</h1>
       <select id="picker" aria-label="Video"></select>
       <span class="folder" id="folder"></span>
+      <span class="ver"><span id="ver"></span> <button id="upd" title="Check GitHub for a newer version of Frame Notes">Check for updates</button></span>
     </header>
     <div class="stage" id="stage">
       <div class="frame" id="frame">
@@ -336,6 +340,38 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "[") jump(-1);
   else if (e.key === "Escape") closeComposer();
 });
+
+// ---- updates ----
+let latest = null;
+async function checkUpdate(manual) {
+  const b = $("upd");
+  if (manual) { b.disabled = true; b.textContent = "Checking…"; }
+  try {
+    const r = await api("/api/version");
+    $("ver").textContent = "v" + r.local;
+    b.disabled = false;
+    if (r.error) { b.textContent = manual ? "Couldn't reach GitHub" : "Check for updates"; return; }
+    latest = r.newer ? r.remote : null;
+    b.classList.toggle("ready", !!latest);
+    b.textContent = latest ? `Update to v${latest}` : manual ? "Up to date ✓" : "Check for updates";
+  } catch { b.disabled = false; b.textContent = "Check for updates"; }
+}
+$("upd").onclick = async () => {
+  if (!latest) return checkUpdate(true);
+  if (!confirm(`Update Frame Notes to version ${latest}? Your notes are kept. The page reloads when it's done.`)) return;
+  const b = $("upd"); b.disabled = true; b.textContent = "Updating…";
+  try {
+    const r = await api("/api/update", { method: "POST" });
+    if (!r.updated) { b.disabled = false; return checkUpdate(true); }
+    b.textContent = "Restarting…";
+    for (let i = 0; i < 60; i++) {
+      await new Promise((res) => setTimeout(res, 500));
+      try { const info = await api("/api/info"); if (info.version === r.version) return location.reload(); } catch { /* still restarting */ }
+    }
+    showMsg("Updated. Close the Frame Notes window and open it again to finish.");
+  } catch (e) { b.disabled = false; b.textContent = "Update failed"; showMsg("Update failed: " + e.message); }
+};
+checkUpdate(false);
 
 // Pick up changes Claude made to the notes while this page was in the background.
 async function refreshNotes() {

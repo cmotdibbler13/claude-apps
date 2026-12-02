@@ -51,3 +51,24 @@ test("server lists videos, saves notes and refuses outside paths", async () => {
     assert.equal((await fetch(base + "/api/notes", { method: "POST", body: JSON.stringify({ video: "../x.mp4", notes: [] }) })).status, 403);
   } finally { server.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test("isNewer compares versions number by number", async () => {
+  const { isNewer } = await import("../updater.mjs");
+  assert.equal(isNewer("1.10.0", "1.9.2"), true);
+  assert.equal(isNewer("1.1.0", "1.1.0"), false);
+  assert.equal(isNewer("1.1", "1.1.1"), false);
+  assert.equal(isNewer("2.0.0", "1.99.99"), true);
+});
+
+test("other websites can't save notes or start an update", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  const server = createServer(root);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const body = JSON.stringify({ video: "a.mp4", notes: [] });
+    assert.equal((await fetch(base + "/api/notes", { method: "POST", body, headers: { Origin: "https://evil.example" } })).status, 403);
+    assert.equal((await fetch(base + "/api/update", { method: "POST", headers: { Origin: "https://evil.example" } })).status, 403);
+    assert.equal((await fetch(base + "/api/notes", { method: "POST", body, headers: { Origin: base } })).status, 200);
+  } finally { server.close(); await fs.rm(root, { recursive: true, force: true }); }
+});

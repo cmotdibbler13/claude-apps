@@ -2,7 +2,9 @@
 // Notes are saved in a review_notes folder inside the folder you open, for Claude Code to read and fix.
 // No installs needed beyond Node 18+. ffprobe (optional) gives the exact frame rate.
 //
-//   node server.mjs "<folder or video file>" [--port 4870] [--no-open]
+//   node server.mjs "<folder or video file>" [--port 4870] [--no-open] [--port-file <file>]
+//
+// Exit code 3 means "updated, please start me again" (Frame Notes.cmd does that).
 
 import http from "node:http";
 import fs from "node:fs";
@@ -10,6 +12,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isNewer, localVersion, remoteVersion, update } from "./updater.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const VIDEO_EXT = new Set([".mp4", ".m4v", ".webm", ".mov", ".mkv"]);
@@ -95,7 +98,7 @@ function probe(file) {
 
 // ---------- server ----------
 
-export function createServer(root) {
+export function createServer(root, { onUpdated = () => {} } = {}) {
   const notesDir = path.join(root, "review_notes");
   const snapDir = path.join(notesDir, "snapshots");
 
@@ -144,9 +147,26 @@ export function createServer(root) {
     try {
       const url = new URL(req.url, "http://localhost");
       const p = url.pathname;
+      // Only this page may save notes or update the app: refuse requests sent by other websites.
+      if (req.method === "POST" && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return send(res, 403, { error: "not allowed" });
       if (req.method === "GET" && (p === "/" || p === "/index.html")) return serveFile(req, res, path.join(HERE, "public", "index.html"));
       if (req.method === "GET" && p.startsWith("/static/")) return serveFile(req, res, safeJoin(path.join(HERE, "public"), p.slice(8)));
-      if (req.method === "GET" && p === "/api/info") return send(res, 200, { root, name: path.basename(root) });
+      if (req.method === "GET" && p === "/api/info") return send(res, 200, { root, name: path.basename(root), version: await localVersion(HERE).catch(() => "?") });
+      if (req.method === "GET" && p === "/api/version") {
+        const local = await localVersion(HERE).catch(() => "0");
+        try { const remote = await remoteVersion(); return send(res, 200, { local, remote, newer: isNewer(remote, local) }); }
+        catch (e) { return send(res, 200, { local, error: String(e.message || e) }); }
+      }
+      if (req.method === "POST" && p === "/api/update") {
+        const local = await localVersion(HERE).catch(() => "0");
+        const remote = await remoteVersion();
+        if (!isNewer(remote, local)) return send(res, 200, { updated: false, version: local });
+        const v = await update(HERE, (m) => console.log("[update] " + m));
+        console.log(`[update] Updated to version ${v}. Restarting...`);
+        send(res, 200, { updated: true, version: v });
+        setTimeout(onUpdated, 300);
+        return;
+      }
       if (req.method === "GET" && p === "/api/videos") {
         const vids = await listVideos(root);
         const all = await readAllNotes();
@@ -190,9 +210,10 @@ export function createServer(root) {
 
 async function main() {
   const args = process.argv.slice(2);
-  let port = 4870, open = true, target = null;
+  let port = 4870, open = true, target = null, portFile = null;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--port") port = Number(args[++i]);
+    else if (args[i] === "--port-file") portFile = args[++i];
     else if (args[i] === "--no-open") open = false;
     else target = args[i];
   }
@@ -203,14 +224,17 @@ async function main() {
   const root = st.isDirectory() ? target : path.dirname(target);
   const first = st.isDirectory() ? "" : path.basename(target);
 
-  const server = createServer(root);
+  // After an update the launcher starts us again with the same port file, so the open page finds us.
+  if (portFile) { const saved = Number(await fsp.readFile(portFile, "utf8").catch(() => "")); if (saved > 0) port = saved; }
+  const server = createServer(root, { onUpdated: () => process.exit(3) });
   const tryListen = (p, left) => new Promise((resolve, reject) => {
     server.once("error", (e) => (e.code === "EADDRINUSE" && left > 0 ? resolve(tryListen(p + 1, left - 1)) : reject(e)));
     server.listen(p, "127.0.0.1", () => resolve(p));
   });
   const used = await tryListen(port, 20);
+  if (portFile) await fsp.writeFile(portFile, String(used)).catch(() => {});
   const url = `http://127.0.0.1:${used}/${first ? "?video=" + encodeURIComponent(first) : ""}`;
-  console.log(`Frame Notes is open for: ${root}`);
+  console.log(`Frame Notes ${await localVersion(HERE).catch(() => "")} is open for: ${root}`);
   console.log(`Notes are saved in:      ${path.join(root, "review_notes")}`);
   console.log(`Page: ${url}`);
   console.log("Leave this window open while you review. Close it (or press Ctrl+C) when you're done.");
