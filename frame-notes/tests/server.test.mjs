@@ -1,0 +1,53 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { safeJoin, notesName, timecode, notesMarkdown, listVideos, createServer } from "../server.mjs";
+
+test("safeJoin keeps paths inside the folder", () => {
+  const root = path.resolve("/films/a");
+  assert.equal(safeJoin(root, "video/x.mp4"), path.join(root, "video", "x.mp4"));
+  assert.throws(() => safeJoin(root, "../b/x.mp4"));
+  assert.throws(() => safeJoin(root, "video/../../b"));
+});
+
+test("notesName flattens folders", () => {
+  assert.equal(notesName("video/out/film v2.mp4"), "video__out__film v2.mp4.notes.json");
+});
+
+test("timecode is min:sec:frame", () => {
+  assert.equal(timecode(0, 24), "0:00:00");
+  assert.equal(timecode(1.5, 24), "0:01:12");
+  assert.equal(timecode(3725, 30), "1:02:05:00");
+});
+
+test("markdown counts open notes and ticks done ones", () => {
+  const md = notesMarkdown([{ video: "a.mp4", fps: 24, notes: [
+    { time: 1, frame: 24, timecode: "0:01:00", x: 0.5, y: 0.25, text: "fix", status: "open" },
+    { time: 2, frame: 48, timecode: "0:02:00", x: null, y: null, text: "ok", status: "done", reply: "done it" }] }]);
+  assert.match(md, /1 open note\./);
+  assert.match(md, /- \[ \] \*\*0:01:00\*\* \(frame 24, at 50% across, 25% down\): fix/);
+  assert.match(md, /- \[x\] \*\*0:02:00\*\* \(frame 48, whole frame\): ok\n  - Reply: done it/);
+});
+
+test("server lists videos, saves notes and refuses outside paths", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  await fs.mkdir(path.join(root, "video"));
+  await fs.writeFile(path.join(root, "video", "a.mp4"), Buffer.alloc(1000));
+  assert.deepEqual((await listVideos(root)).map((v) => v.path), ["video/a.mp4"]);
+  const server = createServer(root);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const doc = { video: "video/a.mp4", fps: 24, notes: [{ id: "n1", time: 1, frame: 24, timecode: "0:01:00", x: 0.1, y: 0.2, text: "hello", status: "open" }] };
+    assert.equal((await fetch(base + "/api/notes", { method: "POST", body: JSON.stringify(doc) })).status, 200);
+    const back = await (await fetch(base + "/api/notes?video=video/a.mp4")).json();
+    assert.equal(back.notes[0].text, "hello");
+    assert.match(await fs.readFile(path.join(root, "review_notes", "NOTES.md"), "utf8"), /hello/);
+    const r = await fetch(base + "/media?path=video/a.mp4", { headers: { Range: "bytes=10-19" } });
+    assert.equal(r.status, 206); assert.equal((await r.arrayBuffer()).byteLength, 10);
+    assert.equal((await fetch(base + "/media?path=../../etc/passwd")).status, 403);
+    assert.equal((await fetch(base + "/api/notes", { method: "POST", body: JSON.stringify({ video: "../x.mp4", notes: [] }) })).status, 403);
+  } finally { server.close(); await fs.rm(root, { recursive: true, force: true }); }
+});

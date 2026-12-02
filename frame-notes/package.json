@@ -1,0 +1,12 @@
+{
+  "name": "frame-notes",
+  "version": "1.0.0",
+  "description": "Watch a film in the browser, click on any frame and leave a note for Claude Code to fix",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}
