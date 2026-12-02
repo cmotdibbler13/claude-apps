@@ -65,7 +65,9 @@ export async function update(appDir, log = () => {}) {
       const rel = f.slice(FOLDER.length + 1);
       if (!rel || rel.includes("..")) continue;
       log(`Downloading ${rel}`);
-      const data = await get(`${API}/${f.split("/").map(encodeURIComponent).join("/")}?ref=${BRANCH}`, "raw");
+      let data = await get(`${API}/${f.split("/").map(encodeURIComponent).join("/")}?ref=${BRANCH}`, "raw");
+      // Windows batch files need Windows line endings (GitHub stores them with Unix ones).
+      if (rel.endsWith(".cmd")) data = Buffer.from(data.toString("utf8").replace(/\r?\n/g, "\r\n"), "utf8");
       const to = path.join(stage, rel);
       await fsp.mkdir(path.dirname(to), { recursive: true });
       await fsp.writeFile(to, data);
