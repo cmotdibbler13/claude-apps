@@ -1,6 +1,6 @@
 {
   "name": "frame-notes",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Watch a film, click on any frame and leave a note for Claude Code to fix",
   "author": "cmotdibbler13",
   "type": "module",

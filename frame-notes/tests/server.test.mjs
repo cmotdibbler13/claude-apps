@@ -142,3 +142,11 @@ test("reading a video's frame rate never opens a console window", () => {
   // The Windows app has no console of its own, so without this ffprobe flashes one up for every video.
   assert.equal(PROBE_OPTIONS.windowsHide, true);
 });
+
+test("timecode names the frame a time falls in, so it always agrees with the frame number", () => {
+  // Stepping to frame 1 at 25 fps seeks to the middle of that frame (0.06 s): that is still frame 1, not frame 2.
+  assert.equal(timecode((1 + 0.5) / 25, 25), "0:00:01");
+  assert.equal(timecode((49 + 0.5) / 25, 25), "0:01:24");
+  assert.equal(timecode(2, 25), "0:02:00");
+  assert.equal(timecode(0.1 + 0.2, 10), "0:00:03");
+});

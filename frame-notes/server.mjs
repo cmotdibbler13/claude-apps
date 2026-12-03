@@ -39,8 +39,9 @@ export function notesName(relVideo) {
   return relVideo.replace(/[\\/]+/g, "__").replace(/[^\w.\- ]+/g, "_") + ".notes.json";
 }
 
+/** min:sec:frame of the frame a time falls in (the same frame the page reports as the frame number). */
 export function timecode(seconds, fps) {
-  const f = Math.max(0, Math.round(seconds * fps));
+  const f = Math.max(0, Math.floor(seconds * fps + 1e-4));
   const fr = Math.round(fps);
   const s = Math.floor(f / fr), ff = f % fr;
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;

@@ -120,7 +120,7 @@ const v = $("v");
 let videos = [], cur = null, doc = { notes: [] }, fps = 30, hideDone = false, activeId = null, composer = null;
 
 const tc = (seconds) => {
-  const f = Math.max(0, Math.round(seconds * fps)), fr = Math.round(fps);
+  const f = Math.max(0, frameOf(seconds)), fr = Math.round(fps);  // the frame this time falls in, so it agrees with the frame number
   const s = Math.floor(f / fr), ff = f % fr, h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
   const p = (n) => String(n).padStart(2, "0");
   return (h ? `${h}:${p(m)}` : `${m}`) + `:${p(ss)}:${p(ff)}`;

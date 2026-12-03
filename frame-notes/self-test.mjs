@@ -19,6 +19,7 @@ const IN_PAGE = `(async () => {
   $("nextF").click();
   await until(() => !v.seeking && v.currentTime > 0, 5000);
   out.readout = $("readout").textContent;
+  out.timecodeMatchesFrame = out.readout.startsWith("0:00:01 frame 1 ");  // one step from the start is frame 1 in both
   const r = v.getBoundingClientRect();
   v.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
   const ta = document.querySelector("#composer textarea");
@@ -46,7 +47,7 @@ export async function selfTest(win, { root, out }) {
       result.noteInFile = /Self-test note/.test(await fsp.readFile(path.join(notes, "NOTES.md"), "utf8").catch(() => ""));
       const snaps = await fsp.readdir(path.join(notes, "snapshots")).catch(() => []);
       result.snapshotBytes = snaps.length ? (await fsp.stat(path.join(notes, "snapshots", snaps[0]))).size : 0;
-      result.ok = !!(page.loaded && page.videoWidth > 0 && !page.playError && page.notes >= 1 && result.noteInFile && result.snapshotBytes > 2000);
+      result.ok = !!(page.loaded && page.videoWidth > 0 && !page.playError && page.timecodeMatchesFrame && page.notes >= 1 && result.noteInFile && result.snapshotBytes > 2000);
     } else result.ok = !!(page.welcome && page.videos === 0);
     await fsp.writeFile(path.join(out, "window.png"), (await win.webContents.capturePage()).toPNG());
   } catch (e) { result.ok = false; result.error = String(e && e.message || e); }
