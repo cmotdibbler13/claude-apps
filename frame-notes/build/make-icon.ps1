@@ -1,24 +1,10 @@
 <#
 .SYNOPSIS
-  Adds a "Frame Notes" shortcut to the Desktop and the Start menu (or with -Remove, deletes them),
-  and draws frame-notes.ico for them. install.ps1 runs this; you can run it again at any time.
-  The shortcut opens Frame Notes in its own window (Frame Notes.vbs), with no console window.
-  -RefreshOnly (run by the app after an update) only rewrites shortcuts that already open this copy.
+  Draws Frame Notes' icon (public\icon.ico): a navy tile with a film frame in ink and an amber note pin,
+  in the Six Minutes On... colours. Run it only to change the icon; the result is kept in the repository.
 #>
-param([switch]$Remove, [switch]$RefreshOnly)
 $ErrorActionPreference = 'Stop'
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$name = 'Frame Notes.lnk'
-$links = @((Join-Path ([Environment]::GetFolderPath('Desktop')) $name), (Join-Path ([Environment]::GetFolderPath('Programs')) $name))
-if ($Remove) { foreach ($l in $links) { if (Test-Path $l) { Remove-Item $l; Write-Host "Removed $l" } }; return }
-if ($RefreshOnly) {
-    $shell0 = New-Object -ComObject WScript.Shell
-    $links = @($links | Where-Object { (Test-Path $_) -and ($shell0.CreateShortcut($_).WorkingDirectory.TrimEnd('\') -eq $here.TrimEnd('\')) })
-    if (-not $links.Count) { return }
-}
-
-# The icon: a navy tile with a film frame in ink and an amber note pin, in the Six Minutes On... colours.
-$ico = Join-Path $here 'frame-notes.ico'
+$ico = Join-Path (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) 'public\icon.ico'
 Add-Type -AssemblyName System.Drawing
 $navy = [Drawing.ColorTranslator]::FromHtml('#091a2e'); $ink = [Drawing.ColorTranslator]::FromHtml('#eaebed'); $amber = [Drawing.ColorTranslator]::FromHtml('#e3a64a')
 $pngs = foreach ($size in 16, 24, 32, 48, 256) {
@@ -46,16 +32,4 @@ for ($i = 0; $i -lt $pngs.Count; $i++) {
 }
 foreach ($p in $pngs) { $bw.Write($p) }
 [IO.File]::WriteAllBytes($ico, $out.ToArray()); $bw.Dispose()
-
-$shell = New-Object -ComObject WScript.Shell
-foreach ($l in $links) {
-    New-Item -ItemType Directory -Force (Split-Path $l) | Out-Null
-    $sc = $shell.CreateShortcut($l)
-    $sc.TargetPath = Join-Path ([Environment]::GetFolderPath('System')) 'wscript.exe'
-    $sc.Arguments = '"' + (Join-Path $here 'Frame Notes.vbs') + '"'
-    $sc.WorkingDirectory = $here
-    $sc.IconLocation = "$ico,0"
-    $sc.Description = 'Watch a film, click on any frame and leave a note for Claude Code'
-    $sc.Save()
-    Write-Host "Shortcut: $l"
-}
+Write-Host "Wrote $ico"

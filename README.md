@@ -5,7 +5,7 @@ claude produced apps
 
 - [autocue-studio](autocue-studio/) - Windows teleprompter and voice recorder for narrating videos, line by line
 - [claude-usage-widget](claude-usage-widget/) - Windows taskbar strip showing Claude 5-hour and 7-day usage next to the clock
-- [frame-notes](frame-notes/) - Windows app (its own window, self-updating): watch a film, click on any frame and leave a note (with a snapshot) for Claude Code to fix
+- [frame-notes](frame-notes/) - Windows program with its own installer (self-updating, no browser needed): watch a film, click on any frame and leave a note (with a snapshot) for Claude Code to fix
 - [six-minutes-studio](six-minutes-studio/) - Claude desktop app page that runs the Six Minutes On... film pipeline: shots, takes, jobs and review
 - [stem-remixer](stem-remixer/) - Windows app that splits a song into vocals, drums, bass and other instruments and lets you remix them
 - [t2-fan-control](t2-fan-control/) - Fan control and temperature monitoring for T2 Intel Macs running Windows (Boot Camp)

@@ -1,0 +1,110 @@
+// Frame Notes for Windows: the program itself. It runs the engine (server.mjs) inside this process and
+// shows its page in the app's own window. No browser and no separate Node.js are involved.
+//
+//   "Frame Notes.exe" ["<folder or video file>"]
+//   "Frame Notes.exe" --self-test "<folder>" "<output folder>"    checks itself and quits (see README, Tests)
+import { app, BrowserWindow, dialog, Menu, screen, session } from "electron";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { createServer, STORE, lastFolder, rememberFolder } from "./server.mjs";
+import { installerUpdater } from "./app-update.mjs";
+import { targetFromArgv, resolveTarget, visibleBounds } from "./app-helpers.mjs";
+import { selfTest } from "./self-test.mjs";
+
+const DEFAULT_SIZE = { width: 1600, height: 960 };
+const args = process.argv.slice(app.isPackaged ? 1 : 2);
+const testAt = args.indexOf("--self-test");
+const test = testAt >= 0 ? { folder: args[testAt + 1] || "", out: path.resolve(args[testAt + 2] || "frame-notes-self-test") } : null;
+
+let win = null, server = null, base = "";
+
+app.setAppUserModelId("com.cmotdibbler13.framenotes");
+Menu.setApplicationMenu(null);
+// The self-test keeps its own settings folder, so it can run while Frame Notes is open and leaves no trace in the real one.
+if (test) app.setPath("userData", path.join(test.out, "profile"));
+
+const stateFile = () => path.join(app.getPath("userData"), "window.json");
+const readState = async () => { try { return JSON.parse(await fsp.readFile(stateFile(), "utf8")); } catch { return null; } };
+function saveState() {
+  if (!win || test) return;
+  try { fs.writeFileSync(stateFile(), JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() })); } catch { /* not worth stopping for */ }
+}
+
+async function pickFolder() {
+  const r = await dialog.showOpenDialog(win, {
+    title: "Choose a film folder (or any folder with videos in it)", buttonLabel: "Open folder",
+    defaultPath: server.getRoot() || (await lastFolder()) || undefined, properties: ["openDirectory"],
+  });
+  return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+}
+
+const pageFor = (found) => base + "/" + (found && found.first ? "?video=" + encodeURIComponent(found.first) : "");
+
+async function createWindow(found) {
+  const saved = await readState();
+  const bounds = visibleBounds(saved, screen.getAllDisplays().map((d) => d.workArea), DEFAULT_SIZE);
+  win = new BrowserWindow({
+    ...bounds, minWidth: 900, minHeight: 600, show: false, backgroundColor: "#111214", title: "Frame Notes",
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  if (saved && saved.maximized) win.maximize();
+  win.once("ready-to-show", () => win.show());
+  win.on("close", saveState);
+  win.on("closed", () => { win = null; });
+
+  // This window only ever shows Frame Notes' own page.
+  const wc = win.webContents;
+  wc.on("will-navigate", (e, url) => { if (!url.startsWith(base + "/")) e.preventDefault(); });
+  wc.setWindowOpenHandler(() => ({ action: "deny" }));
+  wc.on("before-input-event", (e, input) => {
+    if (input.type !== "keyDown") return;
+    if (input.key === "F11") { win.setFullScreen(!win.isFullScreen()); e.preventDefault(); }
+    else if (input.key === "F12" && !app.isPackaged) wc.toggleDevTools();
+  });
+  await win.loadURL(pageFor(found));
+}
+
+async function start() {
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, allow) => allow(false));
+
+  let found = await resolveTarget(test ? test.folder : targetFromArgv(args));
+  if (!found && !test) { const last = await lastFolder(); if (last) found = { root: last, first: "" }; }
+  if (found && !test) rememberFolder(found.root);
+
+  // Updates come as installers, so only the installed program offers them.
+  const updater = app.isPackaged && !test ? installerUpdater({
+    current: app.getVersion(), tmpDir: path.join(app.getPath("temp"), "frame-notes-update"),
+    run: (file, a) => spawn(file, a, { detached: true, stdio: "ignore" }).unref(),
+    quit: () => setTimeout(() => app.quit(), 800),
+  }) : null;
+
+  server = createServer(found ? found.root : null, { pickFolder, onFolder: (r) => { if (!test) rememberFolder(r); }, updater, app: true });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  base = `http://127.0.0.1:${server.address().port}`;
+
+  await createWindow(found);
+  if (test) return app.exit(await selfTest(win, { root: found ? found.root : null, out: test.out }));
+
+  // Frame Notes 1.2 showed its page in an Edge window with its own profile folder: clear that away.
+  fsp.rm(path.join(STORE, "window"), { recursive: true, force: true }).catch(() => {});
+}
+
+if (!test && !app.requestSingleInstanceLock()) app.quit();
+else {
+  // Frame Notes is already open and was started again (perhaps with a folder or video dropped on the shortcut).
+  app.on("second-instance", async (_e, argv, cwd) => {
+    if (!win) return;
+    const found = await resolveTarget(targetFromArgv(argv.slice(1)), cwd);
+    if (found) { server.setRoot(found.root); rememberFolder(found.root); await win.loadURL(pageFor(found)); }
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+  });
+  app.on("window-all-closed", () => app.quit());
+  app.whenReady().then(start).catch((e) => {
+    if (test) { console.error(e); return app.exit(1); }
+    dialog.showErrorBox("Frame Notes couldn't start", String(e && e.message || e));
+    app.exit(1);
+  });
+}
