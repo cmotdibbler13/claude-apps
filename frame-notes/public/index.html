@@ -181,6 +181,7 @@ async function load(rel) {
   history.replaceState(null, "", "?video=" + encodeURIComponent(rel));
   showMsg("");
   const [d, pr] = await Promise.all([api("/api/notes?video=" + encodeURIComponent(rel)), api("/api/probe?video=" + encodeURIComponent(rel)).catch(() => ({}))]);
+  if (rel !== cur) return;  // another video was chosen while this one was being looked up
   doc = d; doc.video = rel;
   fps = pr.fps || doc.fps || 30;
   doc.fps = fps;
@@ -213,7 +214,7 @@ function showPreview(rel, why, st) {
     text.textContent = `Making a preview copy… ${st.percent || 0}%`;
     previewTimer = setTimeout(async () => { const next = await previewApi(rel).catch(() => st); if (rel === cur) showPreview(rel, why, next); }, 700);
   } else if (st.state === "unavailable") {
-    text.textContent = why + " With ffmpeg installed, Frame Notes can make a preview copy to play. Or open an mp4 render instead.";
+    text.textContent = why + " Install ffmpeg and open this video again, and Frame Notes can make a preview copy to play. Or open an mp4 render instead.";
   } else {
     text.textContent = st.state === "failed" ? "The preview copy couldn't be made: " + st.error : why + " It can make a preview copy to play instead. Your file isn't changed.";
     btn.textContent = st.state === "failed" ? "Try again" : "Make a preview copy";
@@ -231,6 +232,7 @@ v.addEventListener("error", () => {
   const src = v.getAttribute("src");
   if (!src || !cur) return;
   if (src.includes("&preview=1")) return showMsg("Frame Notes can't play the preview copy of this file. Try an mp4 (H.264) render.");
+  if (src !== mediaUrl(cur)) return;  // a late complaint about the video that was open before
   const rel = cur; v.removeAttribute("src"); v.load();
   offerPreview(rel, "Frame Notes can't play this file as it is.");
 });
@@ -283,7 +285,7 @@ function render() {
   const shown = ns.filter((n) => !(hideDone && n.status === "done"));
   $("list").innerHTML = shown.length ? shown.map((n) => `
     <div class="note ${n.status === "done" ? "done" : ""} ${n.id === activeId ? "active" : ""}" data-id="${n.id}">
-      ${n.snapshot ? `<img src="/notes-files/${esc(n.snapshot)}" alt="">` : `<div></div>`}
+      ${n.snapshot ? `<img src="/notes-files/${esc(n.snapshot)}" alt="" draggable="false">` : `<div></div>`}
       <div>
         <div class="tc"><span class="num">${numberOf(n)}</span>${tc(n.time)} · frame ${n.frame}${n.x == null ? " · whole frame" : ""}</div>
         <div class="text">${esc(n.text)}</div>
@@ -422,7 +424,8 @@ function saveSound() {
   soundTimer = setTimeout(() => api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ volume: v.volume, muted: v.muted }) }).catch(() => {}), 300);
 }
 $("vol").oninput = (e) => { v.volume = Number(e.target.value); v.muted = v.volume === 0; showSound(); saveSound(); };
-$("vol").onchange = () => $("vol").blur();  // give the arrow keys back to frame stepping
+$("vol").onchange = () => $("vol").blur();  // give the arrow keys and Space back to stepping and playing
+$("vol").onpointerup = () => $("vol").blur();
 $("mute").onclick = () => { v.muted = !v.muted; if (!v.muted && v.volume === 0) v.volume = 0.5; showSound(); saveSound(); $("mute").blur(); };
 api("/api/settings").then((st) => { v.volume = st.volume; v.muted = st.muted; showSound(); }).catch(() => {});
 
@@ -433,7 +436,8 @@ if (window.frameNotesApp) {
   const overlay = (on) => { $("drop").style.display = on ? "flex" : "none"; };
   window.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; overlay(true); });
   window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
-  window.addEventListener("dragleave", (e) => { if (hasFiles(e) && --depth <= 0) { depth = 0; overlay(false); } });
+  // relatedTarget is empty when the drag leaves the window altogether: always clear then, so the sheet can't get stuck on.
+  window.addEventListener("dragleave", (e) => { if (hasFiles(e) && (!e.relatedTarget || --depth <= 0)) { depth = 0; overlay(false); } });
   window.addEventListener("drop", async (e) => {
     e.preventDefault(); depth = 0; overlay(false);
     const file = e.dataTransfer.files[0];

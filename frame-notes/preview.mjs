@@ -12,12 +12,13 @@ export const needsPreview = (codec) => /^(prores|dnxhd|qtrle|png)/i.test(String(
 /** Pixel formats that carry transparency. */
 export const hasAlpha = (pixFmt) => /^(yuva|gbrap|rgba|bgra|argb|abgr|ya\d)/i.test(String(pixFmt || ""));
 
-/** ffmpeg arguments for a copy: every frame kept as it is, at most 1920 wide, a keyframe every 15 frames so stepping is quick. */
+/** ffmpeg arguments for a copy: every frame kept as it is, at most 1920 wide (and an even width, which H.264 needs),
+ *  sound mixed down to stereo, a keyframe every 15 frames so stepping is quick. Needs ffmpeg 5.1 or later (-fps_mode). */
 export function previewArgs({ input, output, pixFmt }) {
   // A transparent layer is shown over black: multiply the picture by its transparency before that is thrown away.
-  const vf = (hasAlpha(pixFmt) ? "format=yuva444p,premultiply=inplace=1," : "") + "scale=w='min(1920,iw)':h=-2";
+  const vf = (hasAlpha(pixFmt) ? "format=yuva444p,premultiply=inplace=1," : "") + "scale=w='trunc(min(1920,iw)/2)*2':h=-2";
   return ["-y", "-v", "error", "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf, "-fps_mode", "passthrough",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "15", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "15", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-b:a", "160k",
     "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", output];
 }
 
@@ -36,9 +37,12 @@ export function parseProgress(text, duration) {
 }
 
 let ffmpegChecked = null;
-/** Is ffmpeg installed? Asked once per run. */
+/** Is ffmpeg installed? A yes is remembered for the run; a no is asked again next time, in case it has just been installed. */
 export function ffmpegAvailable() {
-  ffmpegChecked ??= new Promise((resolve) => execFile("ffmpeg", ["-version"], { timeout: 15000, windowsHide: true }, (err) => resolve(!err)));
+  ffmpegChecked ??= new Promise((resolve) => execFile("ffmpeg", ["-version"], { timeout: 15000, windowsHide: true }, (err) => {
+    if (err) ffmpegChecked = null;
+    resolve(!err);
+  }));
   return ffmpegChecked;
 }
 
@@ -48,12 +52,13 @@ export function ffmpegTranscode({ input, output, pixFmt, duration, onProgress = 
     const child = spawn("ffmpeg", previewArgs({ input, output, pixFmt }), { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let err = "";
     child.stdout.on("data", (d) => { const p = parseProgress(d, duration); if (p != null) onProgress(p); });
-    child.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
+    child.stderr.on("data", (d) => { if (err.length < 4000) err += d; });
     child.once("error", (e) => reject(new Error("ffmpeg couldn't be started: " + e.message)));
     child.once("close", (code) => {
       if (code === 0) return resolve();
-      const lines = err.trim().split(/\r?\n/).filter(Boolean);
-      reject(new Error(lines.at(-1) || `ffmpeg stopped with code ${code}`));
+      // The first thing ffmpeg complains about is the real reason; later lines are knock-on effects. Drop its "[part @ address]" prefix.
+      const first = err.split(/\r?\n/).map((l) => l.replace(/^\[[^\]]*\]\s*/, "").trim()).find(Boolean);
+      reject(new Error(first || `ffmpeg stopped with code ${code}`));
     });
   });
 }
@@ -84,6 +89,8 @@ export function createPreviews({ cacheDir, transcode = ffmpegTranscode, availabl
     if (now.state !== "none" && now.state !== "failed") return now;
     const out = await target(file);
     if (!out) return now;
+    const already = jobs.get(out);  // another request got here first while this one was looking
+    if (already && already.state === "working") return report(already);
     const job = { state: "working", percent: 0, error: null };
     jobs.set(out, job);
     const tmp = out + ".tmp";

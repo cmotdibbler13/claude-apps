@@ -264,3 +264,30 @@ test("a preview copy is made on request and then played in place of the file", a
     });
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test("a folder picked in the dialog is dropped even if the same folder was reopened meanwhile", async () => {
+  const a = await fs.mkdtemp(path.join(os.tmpdir(), "fn-")), c = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  try {
+    let server;
+    await withServer(a, { pickFolder: async () => { server.setRoot(a); return c; } }, async (base, s) => {
+      server = s;
+      const r = await (await fetch(base + "/api/open-folder", { method: "POST" })).json();
+      assert.equal(r.changed, false);
+      assert.equal(s.getRoot(), path.resolve(a));
+    });
+  } finally { for (const d of [a, c]) await fs.rm(d, { recursive: true, force: true }); }
+});
+
+test("preview copies are only made for video files", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  await fs.writeFile(path.join(root, "notes.txt"), "not a video");
+  let started = 0;
+  const previews = { status: async () => ({ state: "none" }), start: async () => { started++; return { state: "working", percent: 0 }; }, file: async () => null };
+  try {
+    await withServer(root, { previews }, async (base) => {
+      assert.equal((await fetch(base + "/api/preview?video=notes.txt", { method: "POST" })).status, 400);
+      assert.equal((await fetch(base + "/api/preview?video=notes.txt")).status, 400);
+      assert.equal(started, 0);
+    });
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

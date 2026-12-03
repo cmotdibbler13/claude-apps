@@ -27,7 +27,8 @@ test("previewArgs keeps every frame, caps the width and writes to the given file
   assert.equal(after("-pix_fmt"), "yuv420p");
   assert.equal(after("-g"), "15");
   assert.equal(after("-f"), "mp4");
-  assert.match(after("-vf"), /^scale=w='min\(1920,iw\)':h=-2$/);
+  assert.equal(after("-vf"), "scale=w='trunc(min(1920,iw)/2)*2':h=-2");  // H.264 needs an even width
+  assert.equal(after("-ac"), "2");  // any number of sound channels is mixed down to stereo
   assert.equal(a.at(-1), "out.tmp");
   assert.ok(a.includes("-progress"));
 });
@@ -151,5 +152,45 @@ test("real ffmpeg: a file it can't read fails with a reason", { skip: !haveFfmpe
   try {
     const src = await fakeVideo(dir);
     await assert.rejects(ffmpegTranscode({ input: src, output: path.join(dir, "o.tmp"), pixFmt: null, duration: 1, onProgress: () => {} }), /\S/);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("two requests for the same copy at the same moment make it once", async () => {
+  const dir = await tmp();
+  try {
+    const file = await fakeVideo(dir);
+    let runs = 0;
+    const p = createPreviews({ cacheDir: path.join(dir, "cache"), transcode: async ({ output }) => { runs++; await new Promise((r) => setTimeout(r, 30)); await fs.writeFile(output, "x"); }, available: async () => true });
+    const [a, b] = await Promise.all([p.start(file, {}), p.start(file, {})]);
+    assert.equal(a.state, "working"); assert.equal(b.state, "working");
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(runs, 1);
+    assert.deepEqual(await p.status(file), { state: "ready" });
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("real ffmpeg: an odd-width Animation layer with 16 sound channels still gets a copy", { skip: !haveFfmpeg && "ffmpeg is not installed" }, async () => {
+  const dir = await tmp();
+  try {
+    const src = path.join(dir, "odd.mov"), out = path.join(dir, "copy.tmp");
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=853x480:rate=25:duration=1,format=argb", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+      "-c:v", "qtrle", "-ac", "16", "-c:a", "pcm_s16le", src], { windowsHide: true });
+    const probe = (f) => JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=codec_name,width,nb_read_frames", "-of", "json", f], { windowsHide: true })).streams[0];
+    const before = probe(src);
+    assert.equal(before.width, 853);
+    await ffmpegTranscode({ input: src, output: out, pixFmt: "argb", duration: 1 });
+    const after = probe(out);
+    assert.equal(after.codec_name, "h264");
+    assert.equal(after.width, 852);
+    assert.equal(after.nb_read_frames, before.nb_read_frames);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("real ffmpeg: a failure gives ffmpeg's actual reason, without its log prefix", { skip: !haveFfmpeg && "ffmpeg is not installed" }, async () => {
+  const dir = await tmp();
+  try {
+    const src = await fakeVideo(dir);
+    await assert.rejects(ffmpegTranscode({ input: src, output: path.join(dir, "o.tmp"), pixFmt: null, duration: 1 }),
+      (e) => { assert.doesNotMatch(e.message, /^\[/); assert.doesNotMatch(e.message, /Nothing was written/); assert.ok(e.message.length > 8); return true; });
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });

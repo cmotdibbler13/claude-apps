@@ -125,7 +125,7 @@ function probe(file) {
  * The returned server also has setRoot(dir) and getRoot(), to switch folder from outside the page.
  */
 export function createServer(root, { pickFolder = async () => null, onFolder = () => {}, updater = null, app = false, settingsFile = null, previews = null } = {}) {
-  const state = { root: root ? path.resolve(root) : null };
+  const state = { root: root ? path.resolve(root) : null, opened: 0 };  // opened: counts folder changes made from outside the page
   const notesDir = () => path.join(state.root, "review_notes");
   const snapDir = () => path.join(notesDir(), "snapshots");
   const needRoot = () => { if (!state.root) throw Object.assign(new Error("No folder is open yet."), { code: 409 }); return state.root; };
@@ -201,10 +201,10 @@ export function createServer(root, { pickFolder = async () => null, onFolder = (
       if (req.method === "GET" && p === "/api/info")
         return send(res, 200, { root: state.root, name: state.root ? path.basename(state.root) : null, version: await localVersion(HERE).catch(() => "?"), updates: !!updater, app: !!app });
       if (req.method === "POST" && p === "/api/open-folder") {
-        const before = state.root;
+        const before = state.opened;
         const dir = await pickFolder();
-        // Another folder was opened while the dialog was up (a video dropped on the shortcut): the page now shows that one, so keep it.
-        if (!dir || state.root !== before) return send(res, 200, { changed: false, root: state.root });
+        // Something was opened from outside while the dialog was up (a video dropped on the shortcut or the window): the page now shows that, so keep it.
+        if (!dir || state.opened !== before) return send(res, 200, { changed: false, root: state.root });
         const st = await fsp.stat(dir).catch(() => null);
         if (!st || !st.isDirectory()) return send(res, 400, { error: "That folder can't be opened." });
         state.root = path.resolve(dir);
@@ -232,6 +232,7 @@ export function createServer(root, { pickFolder = async () => null, onFolder = (
       }
       if (p === "/api/preview" && (req.method === "GET" || req.method === "POST")) {
         const file = safeJoin(needRoot(), url.searchParams.get("video"));
+        if (!VIDEO_EXT.has(path.extname(file).toLowerCase())) return send(res, 400, { error: "not a video" });
         if (!previews) return send(res, 200, { state: "unavailable" });
         if (req.method === "GET") return send(res, 200, await previews.status(file));
         const info = (await probe(file)) || {};
@@ -274,7 +275,7 @@ export function createServer(root, { pickFolder = async () => null, onFolder = (
       send(res, [403, 409, 413].includes(e.code) ? e.code : 500, { error: String(e.message || e) });
     }
   });
-  server.setRoot = (dir) => { state.root = path.resolve(dir); };
+  server.setRoot = (dir) => { state.root = path.resolve(dir); state.opened++; };
   server.getRoot = () => state.root;
   return server;
 }

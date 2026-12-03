@@ -7,7 +7,7 @@ It is a Windows program with its own window. It runs on your own computer only. 
 ## What you need
 
 - **Windows 10 or 11** (64-bit). Nothing else to install: no browser and no Node.js are used.
-- **ffmpeg** is optional but worth having (`winget install Gyan.FFmpeg`). With it, Frame Notes reads each video's exact frame rate (without it, it assumes 30 fps) and can play editing files such as ProRes by making a preview copy.
+- **ffmpeg** (version 5.1 or later) is optional but worth having (`winget install Gyan.FFmpeg`). With it, Frame Notes reads each video's exact frame rate (without it, it assumes 30 fps) and can play editing files such as ProRes by making a preview copy.
 - H.264 mp4, webm and most m4v play as they are. ProRes, DNxHD, Animation and PNG `.mov` layers need a preview copy: see below.
 
 ## Install (Windows)
@@ -103,7 +103,7 @@ GitHub builds and publishes it for you (`.github/workflows/frame-notes-release.y
 2. Set `VERSION` and the version in `package.json` (and `package-lock.json`: run `npm install --package-lock-only`) to that number.
 3. Push to `main`.
 
-A Windows machine at GitHub then runs the tests, builds the installer, runs the packaged program's self-test and publishes release `frame-notes-v<version>`. If anything fails, nothing is published. Installed copies offer the update once the release is up.
+A Windows machine at GitHub then runs the tests, builds the installer, runs the packaged program's self-test and publishes release `frame-notes-v<version>`. If anything fails, nothing is published: fix it and push again, or press **Run workflow** on the repository's Actions page (on `main`). Installed copies offer the update once the release is up.
 
 ### Building it yourself
 
