@@ -62,22 +62,54 @@ test("isNewer compares versions number by number", async () => {
 
 test("other websites can't save notes or start an update", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
-  const server = createServer(root);
+  let applied = 0;
+  const server = createServer(root, { updater: { check: async () => ({ local: "1.3.0" }), apply: async () => { applied++; return { updated: true, version: "9.9.9" }; } } });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     const body = JSON.stringify({ video: "a.mp4", notes: [] });
     assert.equal((await fetch(base + "/api/notes", { method: "POST", body, headers: { Origin: "https://evil.example" } })).status, 403);
     assert.equal((await fetch(base + "/api/update", { method: "POST", headers: { Origin: "https://evil.example" } })).status, 403);
+    assert.equal(applied, 0);
     assert.equal((await fetch(base + "/api/notes", { method: "POST", body, headers: { Origin: base } })).status, 200);
   } finally { server.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
 
-test("app mode: starts with no folder, opens one, and hears the window say goodbye", async () => {
+test("update check and install go through the updater it is given", async () => {
+  let applied = 0;
+  const updater = { check: async () => ({ local: "1.3.0", remote: "1.4.0", newer: true }), apply: async () => { applied++; return { updated: true, version: "1.4.0" }; } };
+  const server = createServer(null, { updater, app: true });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const info = await (await fetch(base + "/api/info")).json();
+    assert.equal(info.updates, true);
+    assert.equal(info.app, true);
+    assert.deepEqual(await (await fetch(base + "/api/version")).json(), { local: "1.3.0", remote: "1.4.0", newer: true });
+    assert.deepEqual(await (await fetch(base + "/api/update", { method: "POST" })).json(), { updated: true, version: "1.4.0" });
+    assert.equal(applied, 1);
+  } finally { server.close(); }
+});
+
+test("with no updater there is nothing to update", async () => {
+  const server = createServer(null);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const info = await (await fetch(base + "/api/info")).json();
+    assert.equal(info.updates, false);
+    assert.equal(info.app, false);
+    const local = (await fs.readFile(new URL("../VERSION", import.meta.url), "utf8")).trim();
+    assert.deepEqual(await (await fetch(base + "/api/version")).json(), { local });
+    assert.equal((await fetch(base + "/api/update", { method: "POST" })).status, 404);
+  } finally { server.close(); }
+});
+
+test("starts with no folder and opens the one chosen in the picker", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
   await fs.writeFile(path.join(dir, "clip.mp4"), Buffer.alloc(10));
-  let byes = 0, seen = 0, chosen = null;
-  const server = createServer(null, { pickFolder: async () => dir, onFolder: (r) => { chosen = r; }, onBye: () => byes++, onSeen: () => seen++ });
+  let chosen = null;
+  const server = createServer(null, { pickFolder: async () => dir, onFolder: (r) => { chosen = r; } });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -87,8 +119,21 @@ test("app mode: starts with no folder, opens one, and hears the window say goodb
     assert.equal(r.changed, true);
     assert.equal(chosen, path.resolve(dir));
     assert.deepEqual((await (await fetch(base + "/api/videos")).json()).map((v) => v.path), ["clip.mp4"]);
-    await fetch(base + "/api/bye", { method: "POST" });
-    assert.equal(byes, 1);
-    assert.ok(seen >= 4);
   } finally { server.close(); await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("setRoot switches an open app to another folder", async () => {
+  const a = await fs.mkdtemp(path.join(os.tmpdir(), "fn-")), b = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  await fs.writeFile(path.join(a, "one.mp4"), Buffer.alloc(10));
+  await fs.writeFile(path.join(b, "two.mp4"), Buffer.alloc(10));
+  const server = createServer(a);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.equal(server.getRoot(), path.resolve(a));
+    server.setRoot(b);
+    assert.equal(server.getRoot(), path.resolve(b));
+    assert.deepEqual((await (await fetch(base + "/api/videos")).json()).map((v) => v.path), ["two.mp4"]);
+    assert.equal((await (await fetch(base + "/api/info")).json()).root, path.resolve(b));
+  } finally { server.close(); await fs.rm(a, { recursive: true, force: true }); await fs.rm(b, { recursive: true, force: true }); }
 });

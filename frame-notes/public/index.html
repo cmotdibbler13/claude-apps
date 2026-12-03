@@ -144,6 +144,8 @@ async function init() {
   $("folder").textContent = info.root || "";
   $("folder").title = info.root || "";
   document.title = info.name ? "Frame Notes · " + info.name : "Frame Notes";
+  $("ver").textContent = "v" + info.version;
+  $("upd").style.display = info.updates ? "" : "none";
   $("welcome").style.display = info.root ? "none" : "flex";
   $("picker").style.display = info.root ? "" : "none";
   if (!info.root) return;
@@ -169,13 +171,13 @@ async function load(rel) {
   doc = d; doc.video = rel;
   fps = pr.fps || doc.fps || 30;
   doc.fps = fps;
-  if (pr.codec && /prores|dnxhd|qtrle|png/i.test(pr.codec)) showMsg(`This file is ${pr.codec}, which browsers can't play. Open an mp4 render of it instead.`);
+  if (pr.codec && /prores|dnxhd|qtrle|png/i.test(pr.codec)) showMsg(`This file is ${pr.codec}, which Frame Notes can't play. Open an mp4 render of it instead.`);
   v.src = "/media?path=" + encodeURIComponent(rel);
   render();
 }
 
 v.addEventListener("loadedmetadata", () => { doc.duration = v.duration; drawBar(); });
-v.addEventListener("error", () => v.getAttribute("src") && showMsg("The browser can't play this file. Try an mp4 (H.264) copy."));
+v.addEventListener("error", () => v.getAttribute("src") && showMsg("Frame Notes can't play this file. Try an mp4 (H.264) copy."));
 v.addEventListener("play", () => { $("play").textContent = "❚❚ Pause"; closeComposer(); });
 v.addEventListener("pause", () => { $("play").textContent = "▶ Play"; });
 v.addEventListener("timeupdate", tick);
@@ -369,10 +371,6 @@ async function openFolder() {
 $("openFolder").onclick = openFolder;
 $("openBig").onclick = openFolder;
 
-// ---- keep the app running while this window is open, and let it stop when the window closes ----
-setInterval(() => { fetch("/api/ping").catch(() => {}); }, 20000);
-window.addEventListener("pagehide", () => { navigator.sendBeacon("/api/bye"); });
-
 // ---- updates ----
 let latest = null;
 async function checkUpdate(manual) {
@@ -380,7 +378,6 @@ async function checkUpdate(manual) {
   if (manual) { b.disabled = true; b.textContent = "Checking…"; }
   try {
     const r = await api("/api/version");
-    $("ver").textContent = "v" + r.local;
     b.disabled = false;
     if (r.error) { b.textContent = manual ? "Couldn't reach GitHub" : "Check for updates"; return; }
     latest = r.newer ? r.remote : null;
@@ -390,17 +387,13 @@ async function checkUpdate(manual) {
 }
 $("upd").onclick = async () => {
   if (!latest) return checkUpdate(true);
-  if (!confirm(`Update Frame Notes to version ${latest}? Your notes are kept. The page reloads when it's done.`)) return;
-  const b = $("upd"); b.disabled = true; b.textContent = "Updating…";
+  if (!confirm(`Update Frame Notes to version ${latest}? Your notes are kept. Frame Notes closes, installs the update and opens again by itself.`)) return;
+  const b = $("upd"); b.disabled = true; b.textContent = "Downloading…";
   try {
     const r = await api("/api/update", { method: "POST" });
     if (!r.updated) { b.disabled = false; return checkUpdate(true); }
-    b.textContent = "Restarting…";
-    for (let i = 0; i < 60; i++) {
-      await new Promise((res) => setTimeout(res, 500));
-      try { const info = await api("/api/info"); if (info.version === r.version) return location.reload(); } catch { /* still restarting */ }
-    }
-    showMsg("Updated. Close the Frame Notes window and open it again to finish.");
+    b.textContent = "Installing…";
+    showMsg(`Installing version ${r.version}. Frame Notes will close and open again by itself.`);
   } catch (e) { b.disabled = false; b.textContent = "Update failed"; showMsg("Update failed: " + e.message); }
 };
 checkUpdate(false);

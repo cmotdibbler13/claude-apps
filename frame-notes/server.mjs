@@ -1,10 +1,11 @@
-// Frame Notes: watch a film or clip in the browser, click on any frame and leave a note.
+// Frame Notes engine: lists the videos in a folder, plays them to the page and saves the notes.
 // Notes are saved in a review_notes folder inside the folder you open, for Claude Code to read and fix.
-// No installs needed beyond Node 18+. ffprobe (optional) gives the exact frame rate.
+// The Windows app (main.mjs) runs this inside its own window. On a Mac or Linux, or for development,
+// it also runs by itself with Node 18+ and opens in the default browser:
 //
-//   node server.mjs "<folder or video file>" [--port 4870] [--no-open] [--port-file <file>]
+//   node server.mjs "<folder or video file>" [--port 4870] [--no-open]
 //
-// Exit code 3 means "updated, please start me again" (Frame Notes.cmd does that).
+// ffprobe (optional) gives the exact frame rate.
 
 import http from "node:http";
 import fs from "node:fs";
@@ -13,7 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { isNewer, localVersion, remoteVersion, update } from "./updater.mjs";
+import { localVersion } from "./updater.mjs";
+import { resolveTarget } from "./app-helpers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const VIDEO_EXT = new Set([".mp4", ".m4v", ".webm", ".mov", ".mkv"]);
@@ -101,12 +103,13 @@ function probe(file) {
 
 /**
  * root: the folder being reviewed (null = none chosen yet).
- * onUpdated: called after a successful update (the launcher restarts us).
  * pickFolder: shows a folder picker and resolves to the chosen folder or null.
- * onFolder: called with the new folder whenever it changes.
- * onSeen / onBye: the app window is still open / has just closed (heartbeat for app mode).
+ * onFolder: called with the new folder whenever the page changes it.
+ * updater: { check(), apply() } for the Update button, or null when this copy can't update itself.
+ * app: true inside the Windows app (the page words a few messages differently).
+ * The returned server also has setRoot(dir) and getRoot(), to switch folder from outside the page.
  */
-export function createServer(root, { onUpdated = () => {}, pickFolder = async () => null, onFolder = () => {}, onSeen = () => {}, onBye = () => {} } = {}) {
+export function createServer(root, { pickFolder = async () => null, onFolder = () => {}, updater = null, app = false } = {}) {
   const state = { root: root ? path.resolve(root) : null };
   const notesDir = () => path.join(state.root, "review_notes");
   const snapDir = () => path.join(notesDir(), "snapshots");
@@ -153,20 +156,17 @@ export function createServer(root, { onUpdated = () => {}, pickFolder = async ()
     }
   }
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://localhost");
       const p = url.pathname;
       // Only this page may save notes or update the app: refuse requests sent by other websites.
       if (req.method === "POST" && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return send(res, 403, { error: "not allowed" });
-      onSeen();
       if (req.method === "GET" && (p === "/" || p === "/index.html")) return serveFile(req, res, path.join(HERE, "public", "index.html"));
       if (req.method === "GET" && p.startsWith("/static/")) return serveFile(req, res, safeJoin(path.join(HERE, "public"), p.slice(8)));
-      if (req.method === "GET" && p === "/favicon.ico") return serveFile(req, res, path.join(HERE, "frame-notes.ico"));
-      if (req.method === "GET" && p === "/api/ping") return send(res, 200, { ok: true });
-      if (req.method === "POST" && p === "/api/bye") { onBye(); return send(res, 200, { ok: true }); }
+      if (req.method === "GET" && p === "/favicon.ico") return serveFile(req, res, path.join(HERE, "public", "icon.ico"));
       if (req.method === "GET" && p === "/api/info")
-        return send(res, 200, { root: state.root, name: state.root ? path.basename(state.root) : null, version: await localVersion(HERE).catch(() => "?") });
+        return send(res, 200, { root: state.root, name: state.root ? path.basename(state.root) : null, version: await localVersion(HERE).catch(() => "?"), updates: !!updater, app: !!app });
       if (req.method === "POST" && p === "/api/open-folder") {
         const dir = await pickFolder();
         if (!dir) return send(res, 200, { changed: false, root: state.root });
@@ -176,21 +176,9 @@ export function createServer(root, { onUpdated = () => {}, pickFolder = async ()
         onFolder(state.root);
         return send(res, 200, { changed: true, root: state.root, name: path.basename(state.root) });
       }
-      if (req.method === "GET" && p === "/api/version") {
-        const local = await localVersion(HERE).catch(() => "0");
-        try { const remote = await remoteVersion(); return send(res, 200, { local, remote, newer: isNewer(remote, local) }); }
-        catch (e) { return send(res, 200, { local, error: String(e.message || e) }); }
-      }
-      if (req.method === "POST" && p === "/api/update") {
-        const local = await localVersion(HERE).catch(() => "0");
-        const remote = await remoteVersion();
-        if (!isNewer(remote, local)) return send(res, 200, { updated: false, version: local });
-        const v = await update(HERE, (m) => console.log("[update] " + m));
-        console.log(`[update] Updated to version ${v}. Restarting...`);
-        send(res, 200, { updated: true, version: v });
-        setTimeout(onUpdated, 300);
-        return;
-      }
+      if (req.method === "GET" && p === "/api/version")
+        return send(res, 200, updater ? await updater.check() : { local: await localVersion(HERE).catch(() => "0") });
+      if (req.method === "POST" && p === "/api/update") return updater ? send(res, 200, await updater.apply()) : send(res, 404, { error: "not found" });
       if (req.method === "GET" && p === "/api/videos") {
         const vids = await listVideos(needRoot());
         const all = await readAllNotes();
@@ -229,24 +217,35 @@ export function createServer(root, { onUpdated = () => {}, pickFolder = async ()
       send(res, [403, 409, 413].includes(e.code) ? e.code : 500, { error: String(e.message || e) });
     }
   });
+  server.setRoot = (dir) => { state.root = path.resolve(dir); };
+  server.getRoot = () => state.root;
+  return server;
 }
 
-// ---------- command line ----------
+// ---------- the remembered folder (shared by the app and the command line) ----------
 
-const STORE = path.join(process.env.LOCALAPPDATA || os.homedir(), "FrameNotes");
+export const STORE = path.join(process.env.LOCALAPPDATA || os.homedir(), "FrameNotes");
 const LAST_FOLDER = path.join(STORE, "last-folder.txt");
 
-async function lastFolder() {
+export async function lastFolder() {
   const p = (await fsp.readFile(LAST_FOLDER, "utf8").catch(() => "")).replace(/^\uFEFF/, "").trim();
   const st = p ? await fsp.stat(p).catch(() => null) : null;
   return st && st.isDirectory() ? p : null;
 }
-async function rememberFolder(dir) {
+export async function rememberFolder(dir) {
   await fsp.mkdir(STORE, { recursive: true }).catch(() => {});
   await fsp.writeFile(LAST_FOLDER, dir, "utf8").catch(() => {});
 }
 
-/** The Windows folder picker (pick-folder.ps1), started from the app's Open folder button. */
+// ---------- command line ----------
+
+const INSTALL_PAGE = "https://github.com/cmotdibbler13/claude-apps/tree/main/frame-notes#install-windows";
+const openInBrowser = (url) => {
+  const cmd = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+  spawn(cmd[0], cmd[1], { stdio: "ignore", detached: true }).unref();
+};
+
+/** The Windows folder picker (pick-folder.ps1), started from the page's Open folder button. */
 function pickFolderDialog() {
   if (process.platform !== "win32") return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -258,103 +257,40 @@ function pickFolderDialog() {
   });
 }
 
-/** Edge (on every Windows 11 PC), or Chrome, to show the page as its own app window. */
-function findAppBrowser() {
-  const pf86 = process.env["ProgramFiles(x86)"], pf = process.env.ProgramFiles, la = process.env.LOCALAPPDATA;
-  return [
-    pf86 && path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
-    pf && path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
-    pf && path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
-    pf86 && path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
-    la && path.join(la, "Google", "Chrome", "Application", "chrome.exe"),
-  ].filter(Boolean).find((f) => fs.existsSync(f));
-}
-
-/** First run of a new version on Windows: give launch files Windows line endings and point the existing
- *  shortcuts (only ones that already open this copy) at the current launcher. Runs once per version. */
-async function afterUpdate() {
-  if (process.platform !== "win32") return;
-  const v = await localVersion(HERE).catch(() => null);
-  const marker = path.join(HERE, ".setup-done");  // per copy of the app, not per computer
-  if (!v || (await fsp.readFile(marker, "utf8").catch(() => "")).trim() === v) return;
-  for (const f of await fsp.readdir(HERE).catch(() => [])) {
-    if (!/\.(cmd|vbs)$/i.test(f)) continue;
-    const file = path.join(HERE, f), text = await fsp.readFile(file, "utf8"), fixed = text.replace(/\r?\n/g, "\r\n");
-    if (fixed !== text) await fsp.writeFile(file, fixed, "utf8");
-  }
-  await new Promise((resolve) => execFile("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "Install-Shortcuts.ps1"), "-RefreshOnly"],
-    { windowsHide: true, timeout: 60000 }, () => resolve()));
-  await fsp.mkdir(STORE, { recursive: true }).catch(() => {});
-  await fsp.writeFile(marker, v).catch(() => {});
-}
-
 async function main() {
-  afterUpdate().catch(() => {});
   const args = process.argv.slice(2);
-  let port = 4870, open = true, target = null, sessionFile = null, app = false;
+  let port = 4870, open = true, target = null;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--port") port = Number(args[++i]);
-    else if (args[i] === "--port-file") sessionFile = args[++i];
+    else if (args[i] === "--port-file") i++;  // from the 1.2 launcher: no longer used
     else if (args[i] === "--no-open") open = false;
-    else if (args[i] === "--app") app = true;
+    else if (args[i] === "--app") {
+      // Only the Frame Notes 1.2 shortcut passes --app. Frame Notes is now an installed program: show how to get it.
+      openInBrowser(INSTALL_PAGE);
+      return;
+    }
     else if (args[i].trim()) target = args[i];
   }
 
-  // The session file keeps the port and open folder, so after an update the restarted app
-  // comes back on the same address with the same folder and the open window just reloads.
-  let session = {};
-  if (sessionFile) {
-    const txt = await fsp.readFile(sessionFile, "utf8").catch(() => "");
-    try { session = JSON.parse(txt) || {}; } catch { if (Number(txt) > 0) session = { port: Number(txt) }; }
-  }
-  if (session.port > 0) port = session.port;
+  if (!target) { console.error('Usage: node server.mjs "<folder or video file>" [--port 4870] [--no-open]'); process.exit(1); }
+  const found = await resolveTarget(target);
+  if (!found) { console.error("Not found: " + target); process.exit(1); }
+  const { root, first } = found;
+  rememberFolder(root);
 
-  let root = null, first = "";
-  if (session.root) root = session.root;
-  else if (target) {
-    target = path.resolve(target.replace(/^"|"$/g, ""));
-    const st = await fsp.stat(target).catch(() => null);
-    if (st) { root = st.isDirectory() ? target : path.dirname(target); first = st.isDirectory() ? "" : path.basename(target); }
-    else if (!app) { console.error("Not found: " + target); process.exit(1); }
-  } else if (app) root = await lastFolder();
-  if (!root && !app) { console.error('Usage: node server.mjs "<folder or video file>" [--app] [--port 4870] [--no-open]'); process.exit(1); }
-  if (root) rememberFolder(root);
-
-  let used = port, lastSeen = Date.now(), byeTimer = null;
-  const saveSession = (r) => sessionFile && fsp.writeFile(sessionFile, JSON.stringify({ port: used, root: r })).catch(() => {});
-  const server = createServer(root, {
-    onUpdated: () => process.exit(3),
-    pickFolder: pickFolderDialog,
-    onFolder: (r) => { saveSession(r); rememberFolder(r); },
-    onSeen: () => { lastSeen = Date.now(); if (byeTimer) { clearTimeout(byeTimer); byeTimer = null; } },
-    // The window said goodbye: stop soon, unless it was only reloading (it pings again within seconds).
-    onBye: () => { if (app) byeTimer = setTimeout(() => process.exit(0), 8000); },
-  });
+  const server = createServer(root, { pickFolder: pickFolderDialog, onFolder: rememberFolder });
   const tryListen = (p, left) => new Promise((resolve, reject) => {
     server.once("error", (e) => (e.code === "EADDRINUSE" && left > 0 ? resolve(tryListen(p + 1, left - 1)) : reject(e)));
     server.listen(p, "127.0.0.1", () => resolve(p));
   });
-  used = await tryListen(port, 20);
-  await saveSession(root);
-  // App mode: if the window is gone without saying goodbye (closed while asleep, crashed), stop after a few minutes.
-  if (app) setInterval(() => { if (Date.now() - lastSeen > 4 * 60 * 1000) process.exit(0); }, 30 * 1000);
+  const used = await tryListen(port, 20);
 
   const url = `http://127.0.0.1:${used}/${first ? "?video=" + encodeURIComponent(first) : ""}`;
-  console.log(`Frame Notes ${await localVersion(HERE).catch(() => "")} is open for: ${root || "(no folder yet)"}`);
-  if (root) console.log(`Notes are saved in:      ${path.join(root, "review_notes")}`);
+  console.log(`Frame Notes ${await localVersion(HERE).catch(() => "")} is open for: ${root}`);
+  console.log(`Notes are saved in:      ${path.join(root, "review_notes")}`);
   console.log(`Page: ${url}`);
-  if (!app) console.log("Leave this window open while you review. Close it (or press Ctrl+C) when you're done.");
-  if (open) {
-    const browser = app && process.platform === "win32" ? findAppBrowser() : null;
-    if (browser) {
-      // Its own window and taskbar button, with its own small profile so it never mixes with your normal browsing.
-      spawn(browser, [`--app=${url}`, `--user-data-dir=${path.join(STORE, "window")}`, "--no-first-run", "--no-default-browser-check", "--window-size=1600,960"],
-        { stdio: "ignore", detached: true }).unref();
-    } else {
-      const cmd = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
-      spawn(cmd[0], cmd[1], { stdio: "ignore", detached: true }).unref();
-    }
-  }
+  console.log("Leave this window open while you review. Close it (or press Ctrl+C) when you're done.");
+  if (open) openInBrowser(url);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
