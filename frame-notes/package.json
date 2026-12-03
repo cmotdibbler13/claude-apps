@@ -1,6 +1,6 @@
 {
   "name": "frame-notes",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "Watch a film, click on any frame and leave a note for Claude Code to fix",
   "author": "cmotdibbler13",
   "type": "module",
@@ -20,7 +20,7 @@
     "appId": "com.cmotdibbler13.framenotes",
     "productName": "Frame Notes",
     "copyright": "MIT licence",
-    "files": ["main.mjs", "self-test.mjs", "server.mjs", "updater.mjs", "app-update.mjs", "app-helpers.mjs", "public/**", "VERSION"],
+    "files": ["main.mjs", "preload.cjs", "self-test.mjs", "server.mjs", "preview.mjs", "updater.mjs", "app-update.mjs", "app-helpers.mjs", "public/**", "VERSION"],
     "directories": { "output": "dist", "buildResources": "build" },
     "publish": null,
     "electronLanguages": ["en-GB", "en-US"],

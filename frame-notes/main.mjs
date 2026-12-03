@@ -3,7 +3,7 @@
 //
 //   "Frame Notes.exe" ["<folder or video file>"]
 //   "Frame Notes.exe" --self-test "<folder>" "<output folder>"    checks itself and quits (see README, Tests)
-import { app, BrowserWindow, dialog, Menu, screen, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session } from "electron";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -11,6 +11,7 @@ import path from "node:path";
 import { createServer, STORE, lastFolder, rememberFolder } from "./server.mjs";
 import { installerUpdater, cleanDownloads } from "./app-update.mjs";
 import { targetFromArgv, resolveTarget, visibleBounds } from "./app-helpers.mjs";
+import { createPreviews, prunePreviews } from "./preview.mjs";
 import { selfTest } from "./self-test.mjs";
 
 const DEFAULT_SIZE = { width: 1600, height: 960 };
@@ -42,12 +43,19 @@ async function pickFolder() {
 
 const pageFor = (found) => base + "/" + (found && found.first ? "?video=" + encodeURIComponent(found.first) : "");
 
+/** Switch the open window to another folder (or a video in it). */
+async function openTarget(found) {
+  server.setRoot(found.root);
+  if (!test) rememberFolder(found.root);
+  await win.loadURL(pageFor(found));
+}
+
 async function createWindow(found) {
   const saved = await readState();
   const bounds = visibleBounds(saved, screen.getAllDisplays().map((d) => d.workArea), DEFAULT_SIZE);
   win = new BrowserWindow({
     ...bounds, minWidth: 900, minHeight: 600, show: false, backgroundColor: "#111214", title: "Frame Notes",
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(import.meta.dirname, "preload.cjs") },
   });
   if (saved && saved.maximized) win.maximize();
   win.once("ready-to-show", () => win.show());
@@ -85,9 +93,24 @@ async function start() {
     quit: () => setTimeout(() => app.quit(), 800),
   }) : null;
 
-  server = createServer(found ? found.root : null, { pickFolder, onFolder: (r) => { if (!test) rememberFolder(r); }, updater, app: true });
+  // The self-test keeps its settings and preview copies in its own output folder.
+  const store = test ? test.out : STORE;
+  const previewDir = path.join(store, "previews");
+  server = createServer(found ? found.root : null, {
+    pickFolder, onFolder: (r) => { if (!test) rememberFolder(r); }, updater, app: true,
+    settingsFile: path.join(store, "settings.json"), previews: createPreviews({ cacheDir: previewDir }),
+  });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   base = `http://127.0.0.1:${server.address().port}`;
+
+  // A folder or video dropped on the window: the page hands over its path (preload.cjs). Only our own page may ask.
+  ipcMain.handle("open-path", async (e, dropped) => {
+    if (!win || e.sender !== win.webContents || !String(e.senderFrame?.url || "").startsWith(base + "/")) return false;
+    const target = await resolveTarget(typeof dropped === "string" ? dropped : "");
+    if (!target) return false;
+    setImmediate(() => openTarget(target).catch(() => {}));
+    return true;
+  });
 
   await createWindow(found);
   if (test) return app.exit(await selfTest(win, { root: found ? found.root : null, out: test.out }));
@@ -96,6 +119,8 @@ async function start() {
   fsp.rm(path.join(STORE, "window"), { recursive: true, force: true }).catch(() => {});
   // The installer an earlier update downloaded has done its job.
   cleanDownloads(updateDir);
+  // Preview copies nobody has played for a month.
+  prunePreviews(previewDir, 30 * 24 * 3600 * 1000);
 }
 
 if (!test && !app.requestSingleInstanceLock()) app.quit();
@@ -104,7 +129,7 @@ else {
   app.on("second-instance", async (_e, argv, cwd) => {
     if (!win) return;
     const found = await resolveTarget(targetFromArgv(argv.slice(1)), cwd);
-    if (found) { server.setRoot(found.root); rememberFolder(found.root); await win.loadURL(pageFor(found)); }
+    if (found) await openTarget(found);
     if (win.isMinimized()) win.restore();
     win.show(); win.focus();
   });

@@ -72,6 +72,13 @@
   .note .acts button { padding: 1px 8px; font-size: 12px; }
   .empty { color: var(--dim); padding: 16px 8px; }
   .saved { font-size: 12px; color: var(--dim); }
+  .controls input[type=range] { width: 90px; accent-color: var(--amber); cursor: pointer; }
+  .chip { display: none; font-size: 11px; color: var(--blue); border: 1px solid var(--blue); border-radius: 10px; padding: 0 8px; white-space: nowrap; }
+  .prev { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: var(--bg); text-align: center; padding: 20px; }
+  .prev span { color: var(--amber); max-width: 520px; }
+  .prev button { font-size: 15px; padding: 8px 18px; }
+  .drop { position: fixed; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; pointer-events: none;
+          background: rgba(17,18,20,.85); border: 3px dashed var(--amber); color: var(--amber); font-size: 22px; font-weight: 700; }
   .saved.err { color: var(--red); }
 </style>
 </head>
@@ -90,6 +97,7 @@
         <video id="v" preload="auto" playsinline></video>
         <div id="pins"></div>
       </div>
+      <div class="prev" id="prev"><span id="prevText"></span><button id="prevBtn" class="on"></button></div>
       <div class="msg" id="msg"></div>
       <div class="welcome" id="welcome"><h2>Frame Notes</h2><p>Choose a film folder to start. Every video in it and its subfolders will be listed.</p><button id="openBig" class="on">Open folder…</button></div>
     </div>
@@ -103,16 +111,21 @@
       <span style="width:6px"></span>
       <button data-rate="0.25">¼×</button><button data-rate="0.5">½×</button><button data-rate="1" class="on">1×</button>
       <span style="width:6px"></span>
+      <button id="mute" title="Mute or unmute (M)">🔊</button><input id="vol" type="range" min="0" max="1" step="0.05" value="1" title="Volume" aria-label="Volume">
+      <span style="width:6px"></span>
       <button id="whole" title="A note about the whole frame (N)">+ Note on this frame</button>
       <span class="readout" id="readout">0:00:00 <small>frame 0</small></span>
+      <span class="chip" id="chip" title="This file can't be played as it is, so Frame Notes is playing a copy it made. Your notes are saved against the original file.">preview copy</span>
     </div>
-    <div class="hint">Click on the picture to pause and pin a note on that spot. <kbd>Space</kbd> play/pause · <kbd>←</kbd><kbd>→</kbd> one frame · <kbd>Shift</kbd>+arrows one second · <kbd>N</kbd> note on whole frame · <kbd>[</kbd><kbd>]</kbd> previous/next note</div>
+    <div class="hint">Click on the picture to pause and pin a note on that spot. <kbd>Space</kbd> play/pause · <kbd>←</kbd><kbd>→</kbd> one frame · <kbd>Shift</kbd>+arrows one second · <kbd>N</kbd> note on whole frame · <kbd>[</kbd><kbd>]</kbd> previous/next note · <kbd>M</kbd> mute</div>
   </div>
   <aside>
     <div class="top"><h2 id="count">Notes</h2><span class="saved" id="saved"></span><button id="hideDone" title="Show or hide finished notes">Hide done</button></div>
     <div class="list" id="list"></div>
   </aside>
 </div>
+
+<div class="drop" id="drop">Drop a folder or video to open it</div>
 
 <script type="module">
 const $ = (id) => document.getElementById(id);
@@ -139,7 +152,7 @@ async function api(path, opts) {
 async function init() {
   const info = await api("/api/info");
   // Start clean: this also runs after Open folder.
-  closeComposer(); v.removeAttribute("src"); v.load(); cur = null; doc = { notes: [] }; videos = []; showMsg("");
+  closeComposer(); hidePreview(); v.removeAttribute("src"); v.load(); cur = null; doc = { notes: [] }; videos = []; showMsg("");
   $("picker").innerHTML = ""; render();
   $("folder").textContent = info.root || "";
   $("folder").title = info.root || "";
@@ -163,7 +176,7 @@ function fillPicker() {
 }
 
 async function load(rel) {
-  closeComposer();
+  closeComposer(); hidePreview();
   cur = rel; $("picker").value = rel;
   history.replaceState(null, "", "?video=" + encodeURIComponent(rel));
   showMsg("");
@@ -171,13 +184,56 @@ async function load(rel) {
   doc = d; doc.video = rel;
   fps = pr.fps || doc.fps || 30;
   doc.fps = fps;
-  if (pr.codec && /prores|dnxhd|qtrle|png/i.test(pr.codec)) showMsg(`This file is ${pr.codec}, which Frame Notes can't play. Open an mp4 render of it instead.`);
-  v.src = "/media?path=" + encodeURIComponent(rel);
+  if (pr.needsPreview) {
+    const kind = { prores: "ProRes", dnxhd: "DNxHD", qtrle: "QuickTime Animation", png: "PNG" }[String(pr.codec).toLowerCase()] || pr.codec;
+    v.removeAttribute("src"); v.load();
+    await offerPreview(rel, `This file is ${kind}, which Frame Notes can't play as it is.`);
+  }
+  else v.src = mediaUrl(rel);
   render();
 }
 
+// ---- preview copies, for files the app can't play as they are (ProRes and other editing formats) ----
+const mediaUrl = (rel, preview) => "/media?path=" + encodeURIComponent(rel) + (preview ? "&preview=1" : "");
+const previewApi = (rel, opts) => api("/api/preview?video=" + encodeURIComponent(rel), opts);
+let previewTimer = null;
+function hidePreview() { clearTimeout(previewTimer); $("prev").style.display = "none"; $("chip").style.display = "none"; }
+
+async function offerPreview(rel, why) {
+  const st = await previewApi(rel).catch(() => ({ state: "unavailable" }));
+  if (rel === cur) showPreview(rel, why, st);
+}
+
+function showPreview(rel, why, st) {
+  const text = $("prevText"), btn = $("prevBtn");
+  clearTimeout(previewTimer);
+  if (st.state === "ready") { $("prev").style.display = "none"; $("chip").style.display = "inline-block"; v.src = mediaUrl(rel, true); return; }
+  $("prev").style.display = "flex"; btn.style.display = "none";
+  if (st.state === "working") {
+    text.textContent = `Making a preview copy… ${st.percent || 0}%`;
+    previewTimer = setTimeout(async () => { const next = await previewApi(rel).catch(() => st); if (rel === cur) showPreview(rel, why, next); }, 700);
+  } else if (st.state === "unavailable") {
+    text.textContent = why + " With ffmpeg installed, Frame Notes can make a preview copy to play. Or open an mp4 render instead.";
+  } else {
+    text.textContent = st.state === "failed" ? "The preview copy couldn't be made: " + st.error : why + " It can make a preview copy to play instead. Your file isn't changed.";
+    btn.textContent = st.state === "failed" ? "Try again" : "Make a preview copy";
+    btn.style.display = "";
+    btn.onclick = async () => {
+      btn.style.display = "none"; text.textContent = "Making a preview copy… 0%";
+      const next = await previewApi(rel, { method: "POST" }).catch((e) => ({ state: "failed", error: e.message }));
+      if (rel === cur) showPreview(rel, why, next);
+    };
+  }
+}
+
 v.addEventListener("loadedmetadata", () => { doc.duration = v.duration; drawBar(); });
-v.addEventListener("error", () => v.getAttribute("src") && showMsg("Frame Notes can't play this file. Try an mp4 (H.264) copy."));
+v.addEventListener("error", () => {
+  const src = v.getAttribute("src");
+  if (!src || !cur) return;
+  if (src.includes("&preview=1")) return showMsg("Frame Notes can't play the preview copy of this file. Try an mp4 (H.264) render.");
+  const rel = cur; v.removeAttribute("src"); v.load();
+  offerPreview(rel, "Frame Notes can't play this file as it is.");
+});
 v.addEventListener("play", () => { $("play").textContent = "❚❚ Pause"; closeComposer(); });
 v.addEventListener("pause", () => { $("play").textContent = "▶ Play"; });
 v.addEventListener("timeupdate", tick);
@@ -352,10 +408,40 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "ArrowLeft") { e.preventDefault(); toFrame(frameOf(v.currentTime) - (e.shiftKey ? Math.round(fps) : 1)); }
   else if (e.key === "ArrowRight") { e.preventDefault(); toFrame(frameOf(v.currentTime) + (e.shiftKey ? Math.round(fps) : 1)); }
   else if (e.key === "n" || e.key === "N") { e.preventDefault(); openComposer(null, null); }
+  else if (e.key === "m" || e.key === "M") $("mute").click();
   else if (e.key === "]") jump(1);
   else if (e.key === "[") jump(-1);
   else if (e.key === "Escape") closeComposer();
 });
+
+// ---- sound ----
+function showSound() { $("mute").textContent = v.muted || v.volume === 0 ? "🔇" : "🔊"; $("vol").value = v.volume; }
+let soundTimer;
+function saveSound() {
+  clearTimeout(soundTimer);
+  soundTimer = setTimeout(() => api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ volume: v.volume, muted: v.muted }) }).catch(() => {}), 300);
+}
+$("vol").oninput = (e) => { v.volume = Number(e.target.value); v.muted = v.volume === 0; showSound(); saveSound(); };
+$("vol").onchange = () => $("vol").blur();  // give the arrow keys back to frame stepping
+$("mute").onclick = () => { v.muted = !v.muted; if (!v.muted && v.volume === 0) v.volume = 0.5; showSound(); saveSound(); $("mute").blur(); };
+api("/api/settings").then((st) => { v.volume = st.volume; v.muted = st.muted; showSound(); }).catch(() => {});
+
+// ---- dropping a folder or video onto the window (the Windows app only) ----
+if (window.frameNotesApp) {
+  let depth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  const overlay = (on) => { $("drop").style.display = on ? "flex" : "none"; };
+  window.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; overlay(true); });
+  window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener("dragleave", (e) => { if (hasFiles(e) && --depth <= 0) { depth = 0; overlay(false); } });
+  window.addEventListener("drop", async (e) => {
+    e.preventDefault(); depth = 0; overlay(false);
+    const file = e.dataTransfer.files[0];
+    if (!file) return;
+    const opened = await window.frameNotesApp.openDropped(file).catch(() => false);
+    if (!opened) showMsg("That couldn't be opened. Drop a folder or a video file.");
+  });
+}
 
 // ---- choosing a folder ----
 async function openFolder() {

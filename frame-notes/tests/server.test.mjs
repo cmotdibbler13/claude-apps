@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import { createPreviews } from "../preview.mjs";
 import { safeJoin, notesName, timecode, frameTimecode, notesMarkdown, listVideos, createServer, PROBE_OPTIONS } from "../server.mjs";
 
 test("safeJoin keeps paths inside the folder", () => {
@@ -211,4 +212,55 @@ test("the engine only answers requests addressed to itself", async () => {
     assert.equal(await ask(port, `127.0.0.1:${port}`), 200);
     assert.equal(await ask(port, `localhost:${port}`), 200);
   });
+});
+
+test("volume and mute are remembered between runs, and rubbish is ignored", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  const settingsFile = path.join(dir, "store", "settings.json");
+  const post = (base, body) => fetch(base + "/api/settings", { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
+  try {
+    await withServer(null, { settingsFile }, async (base) => {
+      assert.deepEqual(await (await fetch(base + "/api/settings")).json(), { volume: 1, muted: false });
+      assert.deepEqual(await post(base, { volume: 0.4, muted: true }), { volume: 0.4, muted: true });
+      assert.deepEqual(await post(base, { volume: 7, muted: "yes", other: 1 }), { volume: 1, muted: true });
+      assert.deepEqual(await post(base, { volume: "loud" }), { volume: 1, muted: true });
+      assert.deepEqual(await post(base, { volume: 0.25 }), { volume: 0.25, muted: true });
+    });
+    await withServer(null, { settingsFile }, async (base) => {
+      assert.deepEqual(await (await fetch(base + "/api/settings")).json(), { volume: 0.25, muted: true });
+    });
+    await fs.writeFile(settingsFile, "not json");
+    await withServer(null, { settingsFile }, async (base) => {
+      assert.deepEqual(await (await fetch(base + "/api/settings")).json(), { volume: 1, muted: false });
+    });
+    await withServer(null, {}, async (base) => {  // nowhere to keep them: still works for this run
+      assert.deepEqual(await post(base, { volume: 0.5 }), { volume: 0.5, muted: false });
+    });
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("a preview copy is made on request and then played in place of the file", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  await fs.writeFile(path.join(root, "layer.mov"), "prores bytes");
+  const previews = createPreviews({ cacheDir: path.join(root, ".cache"), transcode: async ({ output }) => { await fs.writeFile(output, "mp4 copy"); }, available: async () => true });
+  try {
+    await withServer(root, { previews }, async (base) => {
+      const q = "?video=layer.mov";
+      assert.deepEqual(await (await fetch(base + "/api/preview" + q)).json(), { state: "none" });
+      assert.equal((await fetch(base + "/media?path=layer.mov&preview=1")).status, 404);
+      assert.equal((await (await fetch(base + "/api/preview" + q, { method: "POST" })).json()).state, "working");
+      await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(await (await fetch(base + "/api/preview" + q)).json(), { state: "ready" });
+      const r = await fetch(base + "/media?path=layer.mov&preview=1");
+      assert.equal(r.headers.get("content-type"), "video/mp4");
+      assert.equal(await r.text(), "mp4 copy");
+      assert.equal(await (await fetch(base + "/media?path=layer.mov")).text(), "prores bytes");
+      assert.equal((await fetch(base + "/api/preview?video=../x.mov", { method: "POST" })).status, 403);
+      assert.equal((await fetch(base + "/api/preview" + q, { method: "POST", headers: { Origin: "https://evil.example" } })).status, 403);
+    });
+    await withServer(root, {}, async (base) => {  // no preview maker given (no ffmpeg)
+      assert.deepEqual(await (await fetch(base + "/api/preview?video=layer.mov")).json(), { state: "unavailable" });
+      assert.deepEqual(await (await fetch(base + "/api/preview?video=layer.mov", { method: "POST" })).json(), { state: "unavailable" });
+    });
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
 });

@@ -8,8 +8,8 @@ import { targetFromArgv, resolveTarget, visibleBounds } from "../app-helpers.mjs
 test("targetFromArgv takes the first real path and skips switches", () => {
   assert.equal(targetFromArgv([]), null);
   assert.equal(targetFromArgv(["", "  "]), null);
-  assert.equal(targetFromArgv(["--allow-file-access-from-files", "--original-process-start-time=13399", "C:\Films\Skara Brae"]), "C:\Films\Skara Brae");
-  assert.equal(targetFromArgv(['"C:\Films\a b.mp4"', "C:\other"]), "C:\Films\a b.mp4");
+  assert.equal(targetFromArgv(["--allow-file-access-from-files", "--original-process-start-time=13399", "C:\\Films\\Skara Brae"]), "C:\\Films\\Skara Brae");
+  assert.equal(targetFromArgv(['"C:\\Films\\a b.mp4"', "C:\\other"]), "C:\\Films\\a b.mp4");
 });
 
 test("resolveTarget opens a folder, or a video's folder with that video first", async () => {

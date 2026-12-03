@@ -7,8 +7,8 @@ It is a Windows program with its own window. It runs on your own computer only. 
 ## What you need
 
 - **Windows 10 or 11** (64-bit). Nothing else to install: no browser and no Node.js are used.
-- **ffprobe** (part of ffmpeg) is optional. With it, Frame Notes reads each video's exact frame rate. Without it, it assumes 30 fps.
-- Videos must be H.264 mp4, webm or most m4v. ProRes `.mov` layers can't be played, so open an mp4 render instead.
+- **ffmpeg** is optional but worth having (`winget install Gyan.FFmpeg`). With it, Frame Notes reads each video's exact frame rate (without it, it assumes 30 fps) and can play editing files such as ProRes by making a preview copy.
+- H.264 mp4, webm and most m4v play as they are. ProRes, DNxHD, Animation and PNG `.mov` layers need a preview copy: see below.
 
 ## Install (Windows)
 
@@ -34,7 +34,7 @@ Windows **Settings → Apps → Installed apps → Frame Notes → Uninstall**. 
 
 ## Use it
 
-- Open the **Frame Notes** shortcut. It opens on the last folder you used. **Open folder…** (top left) switches to another film folder at any time. You can also drop a folder or a video onto the shortcut.
+- Open the **Frame Notes** shortcut. It opens on the last folder you used. **Open folder…** (top left) switches to another film folder at any time. You can also drop a folder or a video onto the window, or onto the shortcut.
 - Close the window when you're done. Nothing is left running.
 - **F11** switches full screen on and off.
 
@@ -47,10 +47,19 @@ The dropdown lists every video in the folder and its subfolders (newest first), 
 | Play or pause | Space |
 | Step one frame back or forward | ← or → (Shift + arrows for one second) |
 | Slow motion | ¼× or ½× |
+| Volume | The slider next to the speed buttons. The speaker button or **M** mutes. Your setting is remembered. |
 | Jump to a note | Click it in the list, or its marker on the timeline; **[** and **]** go to the previous and next note. |
 | Tick a note off | **Done** (it turns green; **Reopen** undoes it). **Hide done** hides finished ones. |
 
 Every change saves straight away ("Saved" at the top of the list).
+
+## ProRes and other editing files
+
+Files made for editing (ProRes, DNxHD, Animation or PNG layers) can't be played as they are. When you open one, Frame Notes offers **Make a preview copy**. Click it and, with ffmpeg installed, it makes an H.264 copy with exactly the same frames and plays that, so frame numbers match the original. A layer with transparency is shown over black.
+
+- Your file isn't changed, and notes are saved against the original file, not the copy.
+- The copy is kept in `%LOCALAPPDATA%\FrameNotes\previews`, never next to your film. It is made once per render: render the file again and a new copy is offered.
+- Copies you haven't played for 30 days are deleted.
 
 ## Where the notes go
 
@@ -82,13 +91,26 @@ Add `--port 4870` or `--no-open` if needed. This way of running it doesn't updat
 How the program is put together:
 
 - `server.mjs` is the engine: it lists videos, plays them to the page and saves the notes. `public/index.html` is the page.
-- `main.mjs` is the Windows program ([Electron](https://www.electronjs.org)): it runs the engine inside itself and shows the page in its own window.
+- `preview.mjs` makes the preview copies with ffmpeg.
+- `main.mjs` is the Windows program ([Electron](https://www.electronjs.org)): it runs the engine inside itself and shows the page in its own window. `preload.cjs` is the one link from the page to the program (opening what was dropped on the window).
 - `app-update.mjs` fetches updates. A release must be tagged `frame-notes-v<version>` and carry `Frame-Notes-Setup-<version>.exe`.
 
-To build the installer on Windows:
+### Releasing a new version
+
+GitHub builds and publishes it for you (`.github/workflows/frame-notes-release.yml`):
+
+1. Add a `## <version>` section to `CHANGELOG.md` saying what changed. It becomes the release notes.
+2. Set `VERSION` and the version in `package.json` (and `package-lock.json`: run `npm install --package-lock-only`) to that number.
+3. Push to `main`.
+
+A Windows machine at GitHub then runs the tests, builds the installer, runs the packaged program's self-test and publishes release `frame-notes-v<version>`. If anything fails, nothing is published. Installed copies offer the update once the release is up.
+
+### Building it yourself
+
+To build the installer on your own Windows PC:
 
 ```
-npm install
+npm ci
 npm run dist
 ```
 
@@ -97,4 +119,4 @@ That makes `dist\Frame-Notes-Setup-<version>.exe`. Build from a folder with a sh
 ## Tests
 
 - `npm test` checks the engine, the updater and the helpers (Node's built-in test runner).
-- `"Frame Notes.exe" --self-test "<folder>" "<output folder>"` checks the program itself: it opens the first video in the folder, steps a frame, pins a note and checks the note and its snapshot were saved, then writes `result.json` and `window.png` to the output folder and quits. Give it a copy of a folder, because it adds a note.
+- `"Frame Notes.exe" --self-test "<folder>" "<output folder>"` checks the program itself. It opens the first video in the folder (making a preview copy first if it needs one), steps a frame, pins a note, turns the volume down and drops another folder on the window, then checks the note, its snapshot and the volume were saved and the dropped folder opened. It writes `result.json` and `window.png` to the output folder and quits. Give it a copy of a folder, because it adds a note; it keeps its settings and preview copies in the output folder.

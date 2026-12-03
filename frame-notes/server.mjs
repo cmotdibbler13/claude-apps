@@ -16,6 +16,7 @@ import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { localVersion } from "./updater.mjs";
 import { resolveTarget } from "./app-helpers.mjs";
+import { needsPreview, createPreviews } from "./preview.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const VIDEO_EXT = new Set([".mp4", ".m4v", ".webm", ".mov", ".mkv"]);
@@ -99,13 +100,13 @@ export const PROBE_OPTIONS = { timeout: 15000, windowsHide: true };
 
 function probe(file) {
   return new Promise((resolve) => {
-    execFile("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate,codec_name,width,height:format=duration", "-of", "json", file],
+    execFile("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate,codec_name,pix_fmt,width,height:format=duration", "-of", "json", file],
       PROBE_OPTIONS, (err, stdout) => {
         if (err) return resolve(null);
         try {
           const j = JSON.parse(stdout); const s = j.streams?.[0] || {};
           const [a, b] = String(s.r_frame_rate || "0/1").split("/").map(Number);
-          resolve({ fps: b ? Math.round((a / b) * 1000) / 1000 : null, codec: s.codec_name, width: s.width, height: s.height, duration: Number(j.format?.duration) || null });
+          resolve({ fps: b ? Math.round((a / b) * 1000) / 1000 : null, codec: s.codec_name, pixFmt: s.pix_fmt, width: s.width, height: s.height, duration: Number(j.format?.duration) || null });
         } catch { resolve(null); }
       });
   });
@@ -119,9 +120,11 @@ function probe(file) {
  * onFolder: called with the new folder whenever the page changes it.
  * updater: { check(), apply() } for the Update button, or null when this copy can't update itself.
  * app: true inside the Windows app (the page words a few messages differently).
+ * settingsFile: where volume and mute are remembered (null: only for this run).
+ * previews: makes preview copies of files the app can't play (createPreviews in preview.mjs), or null.
  * The returned server also has setRoot(dir) and getRoot(), to switch folder from outside the page.
  */
-export function createServer(root, { pickFolder = async () => null, onFolder = () => {}, updater = null, app = false } = {}) {
+export function createServer(root, { pickFolder = async () => null, onFolder = () => {}, updater = null, app = false, settingsFile = null, previews = null } = {}) {
   const state = { root: root ? path.resolve(root) : null };
   const notesDir = () => path.join(state.root, "review_notes");
   const snapDir = () => path.join(notesDir(), "snapshots");
@@ -137,6 +140,21 @@ export function createServer(root, { pickFolder = async () => null, onFolder = (
   }
   async function writeAtomic(file, text) {
     const tmp = file + ".tmp"; await fsp.writeFile(tmp, text, "utf8"); await fsp.rename(tmp, file);
+  }
+
+  // Volume and mute. Kept by the engine because the page's own storage is tied to an address that changes every launch.
+  let settings = null;
+  const cleanSettings = (base, input) => {
+    const out = { ...base };
+    if (typeof input?.volume === "number" && Number.isFinite(input.volume)) out.volume = Math.min(1, Math.max(0, input.volume));
+    if (typeof input?.muted === "boolean") out.muted = input.muted;
+    return out;
+  };
+  async function loadSettings() {
+    if (settings) return settings;
+    let saved = null;
+    if (settingsFile) { try { saved = JSON.parse(await fsp.readFile(settingsFile, "utf8")); } catch { /* none yet, or unreadable: start fresh */ } }
+    return (settings = cleanSettings({ volume: 1, muted: false }, saved));
   }
 
   async function body(req, limit = 20e6) {
@@ -202,8 +220,29 @@ export function createServer(root, { pickFolder = async () => null, onFolder = (
         for (const v of vids) { const d = all.find((x) => x.video === v.path); v.open = d ? d.notes.filter((n) => n.status !== "done").length : 0; v.total = d ? d.notes.length : 0; }
         return send(res, 200, vids);
       }
-      if (req.method === "GET" && p === "/media") return serveFile(req, res, safeJoin(needRoot(), url.searchParams.get("path")));
-      if (req.method === "GET" && p === "/api/probe") return send(res, 200, (await probe(safeJoin(needRoot(), url.searchParams.get("video")))) || {});
+      if (req.method === "GET" && p === "/media") {
+        const file = safeJoin(needRoot(), url.searchParams.get("path"));
+        if (!url.searchParams.has("preview")) return serveFile(req, res, file);
+        const copy = previews ? await previews.file(file) : null;
+        return copy ? serveFile(req, res, copy) : send(res, 404, { error: "not found" });
+      }
+      if (req.method === "GET" && p === "/api/probe") {
+        const info = (await probe(safeJoin(needRoot(), url.searchParams.get("video")))) || {};
+        return send(res, 200, { ...info, needsPreview: needsPreview(info.codec) });
+      }
+      if (p === "/api/preview" && (req.method === "GET" || req.method === "POST")) {
+        const file = safeJoin(needRoot(), url.searchParams.get("video"));
+        if (!previews) return send(res, 200, { state: "unavailable" });
+        if (req.method === "GET") return send(res, 200, await previews.status(file));
+        const info = (await probe(file)) || {};
+        return send(res, 200, await previews.start(file, { pixFmt: info.pixFmt || null, duration: info.duration || null }));
+      }
+      if (req.method === "GET" && p === "/api/settings") return send(res, 200, await loadSettings());
+      if (req.method === "POST" && p === "/api/settings") {
+        settings = cleanSettings(await loadSettings(), JSON.parse(await body(req, 10000)));
+        if (settingsFile) { await fsp.mkdir(path.dirname(settingsFile), { recursive: true }); await writeAtomic(settingsFile, JSON.stringify(settings)); }
+        return send(res, 200, settings);
+      }
       if (req.method === "GET" && p === "/api/notes") {
         const rel = url.searchParams.get("video"); safeJoin(needRoot(), rel);
         const f = path.join(notesDir(), notesName(rel));
@@ -296,7 +335,8 @@ async function main() {
   const { root, first } = found;
   rememberFolder(root);
 
-  const server = createServer(root, { pickFolder: pickFolderDialog, onFolder: rememberFolder });
+  const server = createServer(root, { pickFolder: pickFolderDialog, onFolder: rememberFolder,
+    settingsFile: path.join(STORE, "settings.json"), previews: createPreviews({ cacheDir: path.join(STORE, "previews") }) });
   const tryListen = (p, left) => new Promise((resolve, reject) => {
     server.once("error", (e) => (e.code === "EADDRINUSE" && left > 0 ? resolve(tryListen(p + 1, left - 1)) : reject(e)));
     server.listen(p, "127.0.0.1", () => resolve(p));
