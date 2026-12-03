@@ -35,6 +35,7 @@ Windows **Settings → Apps → Installed apps → Frame Notes → Uninstall**. 
 ## Use it
 
 - Open the **Frame Notes** shortcut. It opens on the last folder you used. **Open folder…** (top left) switches to another film folder at any time. You can also drop a folder or a video onto the window, or onto the shortcut.
+- If you drop something on the window while a note is half typed, Frame Notes asks whether to keep typing or discard the note.
 - Close the window when you're done. Nothing is left running.
 - **F11** switches full screen on and off.
 

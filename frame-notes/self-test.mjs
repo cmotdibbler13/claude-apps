@@ -1,8 +1,8 @@
 // "Frame Notes.exe" --self-test "<folder>" "<output folder>"
 // Drives the real window the way a person would: open the first video (making a preview copy first if it
 // needs one), step a frame, click the picture, type a note, press Enter, turn the volume down, then drop
-// another folder on the window. Checks the note, its snapshot and the volume were saved and the dropped
-// folder opened. Writes result.json and window.png to the output folder.
+// another folder on the window, once with a note half typed (it must be kept) and once without (it must open).
+// Checks the note, its snapshot and the volume were saved. Writes result.json and window.png to the output folder.
 // Give it a copy of a folder: it adds a note. Nothing outside the two folders is touched.
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -80,6 +80,17 @@ export async function selfTest(win, { root, out }) {
       const dropped = path.join(out, "dropped");
       await fsp.mkdir(dropped, { recursive: true });
       await fsp.copyFile(path.join(root, first.path), path.join(dropped, "dropped clip" + path.extname(first.path)));
+      // First with a note half typed: the drop must not throw it away (in the self-test the answer is always "keep typing").
+      const wc = win.webContents;
+      await wc.executeJavaScript(`(() => { const v = document.getElementById("v"), r = v.getBoundingClientRect();
+        v.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: r.left + r.width / 3, clientY: r.top + r.height / 3 }));
+        const ta = document.querySelector("#composer textarea"); if (ta) ta.value = "half typed"; })()`, true);
+      await dropOnWindow(win, dropped);
+      await new Promise((r) => setTimeout(r, 2000));
+      result.noteKeptOnDrop = await wc.executeJavaScript(
+        `document.title !== "Frame Notes · dropped" && (document.querySelector("#composer textarea") || {}).value === "half typed"`, true).catch(() => false);
+      await wc.executeJavaScript(`(() => { const ta = document.querySelector("#composer textarea"); if (ta) ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); })()`, true).catch(() => {});
+
       await dropOnWindow(win, dropped);
       const deadline = Date.now() + 15000;
       while (Date.now() < deadline && !result.dropOpened) {
@@ -90,7 +101,7 @@ export async function selfTest(win, { root, out }) {
 
       result.ok = !!(page.loaded && page.videoWidth > 0 && !page.playError && page.timecodeMatchesFrame && page.notes >= 1
         && result.noteInFile && result.snapshotBytes > 2000 && page.volume === 0.35 && result.volumeSaved === 0.35
-        && page.dropApi && result.dropOpened && (!page.previewOffered || page.previewUsed));
+        && page.dropApi && result.noteKeptOnDrop && result.dropOpened && (!page.previewOffered || page.previewUsed));
     }
   } catch (e) { result.ok = false; result.error = String(e && e.message || e); }
   await fsp.writeFile(path.join(out, "result.json"), JSON.stringify(result, null, 2));

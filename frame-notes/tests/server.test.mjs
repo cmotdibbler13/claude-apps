@@ -291,3 +291,19 @@ test("preview copies are only made for video files", async () => {
     });
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test("a video that has been deleted or moved is reported as missing, not offered a preview copy", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  let started = 0;
+  const previews = { status: async () => ({ state: "none" }), start: async () => { started++; return { state: "none" }; }, file: async () => null };
+  try {
+    await withServer(root, { previews }, async (base) => {
+      assert.deepEqual(await (await fetch(base + "/api/preview?video=gone.mov")).json(), { state: "missing" });
+      assert.deepEqual(await (await fetch(base + "/api/preview?video=gone.mov", { method: "POST" })).json(), { state: "missing" });
+      assert.equal(started, 0);
+    });
+    await withServer(root, {}, async (base) => {  // the same answer when no previews can be made at all
+      assert.deepEqual(await (await fetch(base + "/api/preview?video=gone.mov")).json(), { state: "missing" });
+    });
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

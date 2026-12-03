@@ -16,7 +16,7 @@ import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { localVersion } from "./updater.mjs";
 import { resolveTarget } from "./app-helpers.mjs";
-import { needsPreview, createPreviews } from "./preview.mjs";
+import { needsPreview, createPreviews, prunePreviews } from "./preview.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const VIDEO_EXT = new Set([".mp4", ".m4v", ".webm", ".mov", ".mkv"]);
@@ -233,6 +233,9 @@ export function createServer(root, { pickFolder = async () => null, onFolder = (
       if (p === "/api/preview" && (req.method === "GET" || req.method === "POST")) {
         const file = safeJoin(needRoot(), url.searchParams.get("video"));
         if (!VIDEO_EXT.has(path.extname(file).toLowerCase())) return send(res, 400, { error: "not a video" });
+        // Deleted, moved or renamed since the list was made: say so, instead of offering a copy that can never be made.
+        const there = await fsp.stat(file).catch(() => null);
+        if (!there || !there.isFile()) return send(res, 200, { state: "missing" });
         if (!previews) return send(res, 200, { state: "unavailable" });
         if (req.method === "GET") return send(res, 200, await previews.status(file));
         const info = (await probe(file)) || {};
@@ -336,8 +339,10 @@ async function main() {
   const { root, first } = found;
   rememberFolder(root);
 
+  const previewDir = path.join(STORE, "previews");
+  prunePreviews(previewDir, 30 * 24 * 3600 * 1000);  // preview copies nobody has played for a month
   const server = createServer(root, { pickFolder: pickFolderDialog, onFolder: rememberFolder,
-    settingsFile: path.join(STORE, "settings.json"), previews: createPreviews({ cacheDir: path.join(STORE, "previews") }) });
+    settingsFile: path.join(STORE, "settings.json"), previews: createPreviews({ cacheDir: previewDir }) });
   const tryListen = (p, left) => new Promise((resolve, reject) => {
     server.once("error", (e) => (e.code === "EADDRINUSE" && left > 0 ? resolve(tryListen(p + 1, left - 1)) : reject(e)));
     server.listen(p, "127.0.0.1", () => resolve(p));

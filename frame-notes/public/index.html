@@ -210,7 +210,11 @@ function showPreview(rel, why, st) {
   clearTimeout(previewTimer);
   if (st.state === "ready") { $("prev").style.display = "none"; $("chip").style.display = "inline-block"; v.src = mediaUrl(rel, true); return; }
   $("prev").style.display = "flex"; btn.style.display = "none";
-  if (st.state === "working") {
+  if (st.state === "missing") {
+    text.textContent = "This file isn't there any more. It may have been moved, renamed or rendered again.";
+    btn.textContent = "Refresh the list"; btn.style.display = "";
+    btn.onclick = () => { history.replaceState(null, "", "/"); init().catch((e) => showMsg("Couldn't refresh: " + e.message)); };
+  } else if (st.state === "working") {
     text.textContent = `Making a preview copy… ${st.percent || 0}%`;
     previewTimer = setTimeout(async () => { const next = await previewApi(rel).catch(() => st); if (rel === cur) showPreview(rel, why, next); }, 700);
   } else if (st.state === "unavailable") {
@@ -370,6 +374,11 @@ function openComposer(x, y, existing) {
   drawPins();
 }
 function closeComposer() { $("composer")?.remove(); composer = null; drawPins(); }
+// The program asks this before it opens something else in this window, so a half-typed note isn't thrown away unasked.
+window.frameNotesNoteInProgress = () => {
+  const ta = document.querySelector("#composer textarea");
+  return !!(ta && composer && ta.value.trim() && ta.value.trim() !== (composer.existing ? composer.existing.text : "").trim());
+};
 
 async function commit(text) {
   text = text.trim(); if (!text || !composer) return closeComposer();
@@ -442,8 +451,9 @@ if (window.frameNotesApp) {
     e.preventDefault(); depth = 0; overlay(false);
     const file = e.dataTransfer.files[0];
     if (!file) return;
+    // true: it is opening. "kept": you chose to carry on with the note you were typing. false: not a folder or file that can be opened.
     const opened = await window.frameNotesApp.openDropped(file).catch(() => false);
-    if (!opened) showMsg("That couldn't be opened. Drop a folder or a video file.");
+    if (opened === false) showMsg("That couldn't be opened. Drop a folder or a video file.");
   });
 }
 

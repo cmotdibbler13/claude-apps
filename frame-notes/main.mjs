@@ -43,11 +43,26 @@ async function pickFolder() {
 
 const pageFor = (found) => base + "/" + (found && found.first ? "?video=" + encodeURIComponent(found.first) : "");
 
-/** Switch the open window to another folder (or a video in it). */
+/** A note is being typed: ask before throwing it away. True means go ahead. (The self-test always keeps the note.) */
+async function okToLeave() {
+  const typing = await win.webContents.executeJavaScript("typeof frameNotesNoteInProgress === 'function' && frameNotesNoteInProgress()", true).catch(() => false);
+  if (!typing) return true;
+  if (test) return false;
+  const { response } = await dialog.showMessageBox(win, {
+    type: "question", title: "Frame Notes", message: "You're in the middle of typing a note.",
+    detail: "Opening something else now will discard it.", buttons: ["Keep typing", "Discard the note"], defaultId: 0, cancelId: 0,
+  });
+  return response === 1;
+}
+
+/** Switch the open window to another folder (or a video in it). False if the person chose to carry on with their note. */
 async function openTarget(found) {
+  if (!(await okToLeave())) return false;
   server.setRoot(found.root);
   if (!test) rememberFolder(found.root);
-  await win.loadURL(pageFor(found));
+  // Answer first, then load: loading replaces the page that is waiting for the answer.
+  setImmediate(() => win && win.loadURL(pageFor(found)).catch(() => {}));
+  return true;
 }
 
 async function createWindow(found) {
@@ -108,8 +123,7 @@ async function start() {
     if (!win || e.sender !== win.webContents || !String(e.senderFrame?.url || "").startsWith(base + "/")) return false;
     const target = await resolveTarget(typeof dropped === "string" ? dropped : "");
     if (!target) return false;
-    setImmediate(() => openTarget(target).catch(() => {}));
-    return true;
+    return (await openTarget(target)) ? true : "kept";
   });
 
   await createWindow(found);
@@ -129,9 +143,9 @@ else {
   app.on("second-instance", async (_e, argv, cwd) => {
     if (!win) return;
     const found = await resolveTarget(targetFromArgv(argv.slice(1)), cwd);
-    if (found) await openTarget(found);
     if (win.isMinimized()) win.restore();
     win.show(); win.focus();
+    if (found) await openTarget(found);
   });
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(start).catch((e) => {

@@ -2,6 +2,12 @@
 
 Each release's notes on GitHub are its section of this file. Add a section before changing `VERSION`.
 
+## 1.3.3
+
+- **A half-typed note is no longer lost** when you drop a folder or video on the window or the shortcut. Frame Notes asks whether to keep typing or discard the note.
+- **A video that has been deleted, moved or renamed** now says so and offers **Refresh the list**, instead of offering a preview copy that could never be made.
+- Running Frame Notes from the command line also clears preview copies that haven't been played for 30 days.
+
 ## 1.3.2
 
 - **Plays ProRes and other editing files.** When a file can't be played as it is (ProRes, DNxHD, Animation or PNG layers), Frame Notes offers **Make a preview copy**. With ffmpeg installed it makes a copy with exactly the same frames and plays that. Transparent layers are shown over black. Your file isn't changed, the copy is kept in Frame Notes' own folder, and notes are saved against the original.
