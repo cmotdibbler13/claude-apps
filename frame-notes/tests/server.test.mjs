@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { safeJoin, notesName, timecode, notesMarkdown, listVideos, createServer, PROBE_OPTIONS } from "../server.mjs";
+import http from "node:http";
+import { safeJoin, notesName, timecode, frameTimecode, notesMarkdown, listVideos, createServer, PROBE_OPTIONS } from "../server.mjs";
 
 test("safeJoin keeps paths inside the folder", () => {
   const root = path.resolve("/films/a");
@@ -149,4 +150,65 @@ test("timecode names the frame a time falls in, so it always agrees with the fra
   assert.equal(timecode((49 + 0.5) / 25, 25), "0:01:24");
   assert.equal(timecode(2, 25), "0:02:00");
   assert.equal(timecode(0.1 + 0.2, 10), "0:00:03");
+});
+
+const withServer = async (root, opts, fn) => {
+  const server = createServer(root, opts);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try { return await fn(`http://127.0.0.1:${server.address().port}`, server); } finally { server.close(); }
+};
+
+test("frameTimecode turns a frame number into min:sec:frame", () => {
+  assert.equal(frameTimecode(1, 25), "0:00:01");
+  assert.equal(frameTimecode(49, 25), "0:01:24");
+  assert.equal(frameTimecode(30 * 3725, 30), "1:02:05:00");
+});
+
+test("saving corrects a stale timecode from the note's frame number, in the file and in NOTES.md", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  await fs.writeFile(path.join(root, "a.mp4"), Buffer.alloc(10));
+  try {
+    await withServer(root, {}, async (base) => {
+      const doc = { video: "a.mp4", fps: 25, notes: [
+        { id: "n1", time: 0.06, frame: 1, timecode: "0:00:02", x: null, y: null, text: "one ahead", status: "open" },
+        { id: "n2", time: 3, timecode: "kept", x: null, y: null, text: "no frame number", status: "open" }] };
+      assert.equal((await fetch(base + "/api/notes", { method: "POST", body: JSON.stringify(doc) })).status, 200);
+      const back = await (await fetch(base + "/api/notes?video=a.mp4")).json();
+      assert.equal(back.notes[0].timecode, "0:00:01");
+      assert.equal(back.notes[1].timecode, "kept");
+      assert.match(await fs.readFile(path.join(root, "review_notes", "NOTES.md"), "utf8"), /\*\*0:00:01\*\* \(frame 1,/);
+    });
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test("NOTES.md shows the right timecode for other videos' older notes too", () => {
+  const md = notesMarkdown([{ video: "old.mp4", fps: 25, notes: [{ time: 0.06, frame: 1, timecode: "0:00:02", x: null, y: null, text: "stale", status: "open" }] }]);
+  assert.match(md, /\*\*0:00:01\*\* \(frame 1, whole frame\): stale/);
+});
+
+test("a folder picked in the dialog is dropped if another folder was opened meanwhile", async () => {
+  const a = await fs.mkdtemp(path.join(os.tmpdir(), "fn-")), b = await fs.mkdtemp(path.join(os.tmpdir(), "fn-")), c = await fs.mkdtemp(path.join(os.tmpdir(), "fn-"));
+  try {
+    let server, chosen = null;
+    await withServer(a, { pickFolder: async () => { server.setRoot(b); return c; }, onFolder: (r) => { chosen = r; } }, async (base, s) => {
+      server = s;
+      const r = await (await fetch(base + "/api/open-folder", { method: "POST" })).json();
+      assert.equal(r.changed, false);
+      assert.equal(s.getRoot(), path.resolve(b));
+      assert.equal(chosen, null);
+    });
+  } finally { for (const d of [a, b, c]) await fs.rm(d, { recursive: true, force: true }); }
+});
+
+test("the engine only answers requests addressed to itself", async () => {
+  const ask = (port, host) => new Promise((resolve, reject) => {
+    http.get({ host: "127.0.0.1", port, path: "/api/info", headers: { Host: host } }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", reject);
+  });
+  await withServer(null, {}, async (base, s) => {
+    const port = s.address().port;
+    assert.equal(await ask(port, `evil.example:${port}`), 403);
+    assert.equal(await ask(port, "evil.example"), 403);
+    assert.equal(await ask(port, `127.0.0.1:${port}`), 200);
+    assert.equal(await ask(port, `localhost:${port}`), 200);
+  });
 });

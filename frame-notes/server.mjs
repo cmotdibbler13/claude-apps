@@ -39,15 +39,23 @@ export function notesName(relVideo) {
   return relVideo.replace(/[\\/]+/g, "__").replace(/[^\w.\- ]+/g, "_") + ".notes.json";
 }
 
-/** min:sec:frame of the frame a time falls in (the same frame the page reports as the frame number). */
-export function timecode(seconds, fps) {
-  const f = Math.max(0, Math.floor(seconds * fps + 1e-4));
+/** min:sec:frame for a frame number. Every timecode is made here, so it always agrees with the frame number. */
+export function frameTimecode(frame, fps) {
+  const f = Math.max(0, Math.floor(frame));
   const fr = Math.round(fps);
   const s = Math.floor(f / fr), ff = f % fr;
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
   const p = (n) => String(n).padStart(2, "0");
   return (h ? `${h}:${p(m)}` : `${m}`) + `:${p(ss)}:${p(ff)}`;
 }
+
+/** min:sec:frame of the frame a time falls in (the same frame the page reports as the frame number). */
+export function timecode(seconds, fps) {
+  return frameTimecode(Math.floor(seconds * fps + 1e-4), fps);
+}
+
+/** A note's timecode, worked out from its frame number when it has one (older notes were saved one frame ahead). */
+const noteTimecode = (n, fps) => (Number.isInteger(n.frame) && n.frame >= 0 && fps > 0 ? frameTimecode(n.frame, fps) : n.timecode);
 
 export async function listVideos(root, maxDepth = 5) {
   const out = [];
@@ -77,7 +85,7 @@ export function notesMarkdown(all) {
     for (const n of [...doc.notes].sort((a, b) => a.time - b.time)) {
       if (n.status !== "done") open++;
       const where = n.x == null ? "whole frame" : `at ${Math.round(n.x * 100)}% across, ${Math.round(n.y * 100)}% down`;
-      lines.push(`- [${n.status === "done" ? "x" : " "}] **${n.timecode}** (frame ${n.frame}, ${where}): ${n.text}${n.snapshot ? ` — [snapshot](${n.snapshot})` : ""}${n.reply ? `\n  - Reply: ${n.reply}` : ""}`);
+      lines.push(`- [${n.status === "done" ? "x" : " "}] **${noteTimecode(n, doc.fps)}** (frame ${n.frame}, ${where}): ${n.text}${n.snapshot ? ` — [snapshot](${n.snapshot})` : ""}${n.reply ? `\n  - Reply: ${n.reply}` : ""}`);
     }
     lines.push("");
   }
@@ -164,6 +172,9 @@ export function createServer(root, { pickFolder = async () => null, onFolder = (
     try {
       const url = new URL(req.url, "http://localhost");
       const p = url.pathname;
+      // Only answer requests addressed to this engine itself: a web page that points its own name at this computer is refused.
+      const port = server.address()?.port, host = String(req.headers.host || "");
+      if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return send(res, 403, { error: "not allowed" });
       // Only this page may save notes or update the app: refuse requests sent by other websites.
       if (req.method === "POST" && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return send(res, 403, { error: "not allowed" });
       if (req.method === "GET" && (p === "/" || p === "/index.html")) return serveFile(req, res, path.join(HERE, "public", "index.html"));
@@ -172,8 +183,10 @@ export function createServer(root, { pickFolder = async () => null, onFolder = (
       if (req.method === "GET" && p === "/api/info")
         return send(res, 200, { root: state.root, name: state.root ? path.basename(state.root) : null, version: await localVersion(HERE).catch(() => "?"), updates: !!updater, app: !!app });
       if (req.method === "POST" && p === "/api/open-folder") {
+        const before = state.root;
         const dir = await pickFolder();
-        if (!dir) return send(res, 200, { changed: false, root: state.root });
+        // Another folder was opened while the dialog was up (a video dropped on the shortcut): the page now shows that one, so keep it.
+        if (!dir || state.root !== before) return send(res, 200, { changed: false, root: state.root });
         const st = await fsp.stat(dir).catch(() => null);
         if (!st || !st.isDirectory()) return send(res, 400, { error: "That folder can't be opened." });
         state.root = path.resolve(dir);
@@ -202,6 +215,7 @@ export function createServer(root, { pickFolder = async () => null, onFolder = (
         if (!doc || typeof doc.video !== "string" || !Array.isArray(doc.notes)) return send(res, 400, { error: "bad notes" });
         safeJoin(needRoot(), doc.video);
         await fsp.mkdir(notesDir(), { recursive: true });
+        for (const n of doc.notes) if (n && typeof n === "object") n.timecode = noteTimecode(n, doc.fps);
         doc.updated = new Date().toISOString();
         await writeAtomic(path.join(notesDir(), notesName(doc.video)), JSON.stringify(doc, null, 2));
         await writeAtomic(path.join(notesDir(), "NOTES.md"), notesMarkdown(await readAllNotes()));

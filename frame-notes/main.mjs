@@ -9,7 +9,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { createServer, STORE, lastFolder, rememberFolder } from "./server.mjs";
-import { installerUpdater } from "./app-update.mjs";
+import { installerUpdater, cleanDownloads } from "./app-update.mjs";
 import { targetFromArgv, resolveTarget, visibleBounds } from "./app-helpers.mjs";
 import { selfTest } from "./self-test.mjs";
 
@@ -74,8 +74,9 @@ async function start() {
   if (found && !test) rememberFolder(found.root);
 
   // Updates come as installers, so only the installed program offers them.
+  const updateDir = path.join(app.getPath("temp"), "frame-notes-update");
   const updater = app.isPackaged && !test ? installerUpdater({
-    current: app.getVersion(), tmpDir: path.join(app.getPath("temp"), "frame-notes-update"),
+    current: app.getVersion(), tmpDir: updateDir,
     run: (file, a) => new Promise((resolve, reject) => {
       const child = spawn(file, a, { detached: true, stdio: "ignore" });
       child.once("error", reject);
@@ -93,6 +94,8 @@ async function start() {
 
   // Frame Notes 1.2 showed its page in an Edge window with its own profile folder: clear that away.
   fsp.rm(path.join(STORE, "window"), { recursive: true, force: true }).catch(() => {});
+  // The installer an earlier update downloaded has done its job.
+  cleanDownloads(updateDir);
 }
 
 if (!test && !app.requestSingleInstanceLock()) app.quit();

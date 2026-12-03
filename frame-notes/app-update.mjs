@@ -1,5 +1,5 @@
 // Updates for the Windows app: find the newest Frame Notes installer among the repository's GitHub
-// releases, download it, check it, run it silently and quit. The installer opens Frame Notes again.
+// releases, download it, check it, run it and quit. The installer shows its progress and opens Frame Notes again.
 // Releases are tagged frame-notes-v<version> and carry Frame-Notes-Setup-<version>.exe.
 import crypto from "node:crypto";
 import fsp from "node:fs/promises";
@@ -57,9 +57,26 @@ export async function downloadInstaller(rel, dir, fetchImpl = fetch) {
   return file;
 }
 
+/** Clear installers left in dir by earlier updates. Never fails: one still in use is left for next time. */
+export async function cleanDownloads(dir) {
+  await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+}
+
 /** The updater the engine's Update button uses inside the app. run(file, args) starts the installer (it may return
  *  a promise that rejects if it can't be started); quit() closes the app. */
 export function installerUpdater({ current, tmpDir, run, quit, fetchImpl = fetch }) {
+  let running = null;
+  async function apply() {
+    const rel = await latestRelease(current, fetchImpl);
+    if (!rel) return { updated: false, version: current };
+    const file = await downloadInstaller(rel, tmpDir, fetchImpl);
+    // "--updated" alone: the installer shows its small progress window, closes Frame Notes if it is still open and reopens it.
+    // Only quit once the installer really is running: if Windows or an antivirus refuses to start it, stay open and say so.
+    try { await run(file, ["--updated"]); }
+    catch (e) { throw new Error("The update was downloaded but Windows wouldn't start it: " + String(e.message || e)); }
+    quit();
+    return { updated: true, version: rel.version };
+  }
   return {
     async check() {
       try {
@@ -67,15 +84,10 @@ export function installerUpdater({ current, tmpDir, run, quit, fetchImpl = fetch
         return { local: current, remote: rel ? rel.version : current, newer: !!rel };
       } catch (e) { return { local: current, error: String(e.message || e) }; }
     },
-    async apply() {
-      const rel = await latestRelease(current, fetchImpl);
-      if (!rel) return { updated: false, version: current };
-      const file = await downloadInstaller(rel, tmpDir, fetchImpl);
-      // Only quit once the installer really is running: if Windows or an antivirus refuses to start it, stay open and say so.
-      try { await run(file, ["--updated", "/S", "--force-run"]); }
-      catch (e) { throw new Error("The update was downloaded but Windows wouldn't start it: " + String(e.message || e)); }
-      quit();
-      return { updated: true, version: rel.version };
+    /** One update at a time: a second click while one is downloading gets the same result. */
+    apply() {
+      if (!running) running = apply().finally(() => { running = null; });
+      return running;
     },
   };
 }

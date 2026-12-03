@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pickRelease, downloadInstaller, installerUpdater } from "../app-update.mjs";
+import { pickRelease, downloadInstaller, installerUpdater, cleanDownloads } from "../app-update.mjs";
 
 const BASE = "https://github.com/cmotdibbler13/claude-apps/releases/download";
 const rel = (v, extra = {}, asset = {}) => ({
@@ -99,13 +99,13 @@ test("update check reports an error instead of failing when GitHub can't be reac
   assert.match((await limited.check()).error, /GitHub/);
 });
 
-test("installing an update runs the downloaded installer silently, then quits", async () => {
+test("installing an update runs the downloaded installer with its progress window, then quits", async () => {
   const dir = await tmp();
   try {
     const calls = [];
     const u = installerUpdater({ current: "1.3.0", tmpDir: dir, run: (file, args) => calls.push(["run", path.basename(file), args]), quit: () => calls.push(["quit"]), fetchImpl: api([rel("1.4.0")]) });
     assert.deepEqual(await u.apply(), { updated: true, version: "1.4.0" });
-    assert.deepEqual(calls, [["run", "Frame-Notes-Setup-1.4.0.exe", ["--updated", "/S", "--force-run"]], ["quit"]]);
+    assert.deepEqual(calls, [["run", "Frame-Notes-Setup-1.4.0.exe", ["--updated"]], ["quit"]]);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
@@ -139,4 +139,42 @@ test("if Windows won't start the installer, the update fails and Frame Notes sta
     await assert.rejects(u.apply(), /wouldn't start it.*EACCES/);
     assert.deepEqual(calls, []);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("a second click while an update is downloading joins the first instead of starting another", async () => {
+  const dir = await tmp();
+  try {
+    let runs = 0, downloads = 0;
+    const slow = async (url) => {
+      if (String(url).includes("api.github.com")) return new Response(JSON.stringify([rel("1.4.0")]));
+      downloads++; await new Promise((r) => setTimeout(r, 50)); return new Response(bytes);
+    };
+    const u = installerUpdater({ current: "1.3.0", tmpDir: dir, run: () => { runs++; }, quit: () => {}, fetchImpl: slow });
+    const [a, b] = await Promise.all([u.apply(), u.apply()]);
+    assert.deepEqual(a, { updated: true, version: "1.4.0" });
+    assert.deepEqual(b, a);
+    assert.equal(downloads, 1);
+    assert.equal(runs, 1);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("a failed update can be tried again", async () => {
+  const dir = await tmp();
+  try {
+    let fail = true;
+    const flaky = async (url) => String(url).includes("api.github.com") ? new Response(JSON.stringify([rel("1.4.0")])) : new Response(fail ? Buffer.from("he") : bytes);
+    const u = installerUpdater({ current: "1.3.0", tmpDir: dir, run: () => {}, quit: () => {}, fetchImpl: flaky });
+    await assert.rejects(u.apply(), /incomplete/);
+    fail = false;
+    assert.deepEqual(await u.apply(), { updated: true, version: "1.4.0" });
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("cleanDownloads clears installers left by earlier updates and never fails", async () => {
+  const dir = await tmp();
+  await fs.writeFile(path.join(dir, "Frame-Notes-Setup-1.3.1.exe"), "old");
+  await cleanDownloads(dir);
+  assert.deepEqual(await fs.readdir(dir).catch(() => []), []);
+  await cleanDownloads(path.join(dir, "never-existed"));
+  await fs.rm(dir, { recursive: true, force: true });
 });
