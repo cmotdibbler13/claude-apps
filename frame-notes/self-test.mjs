@@ -9,7 +9,8 @@ const IN_PAGE = `(async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (fn, ms) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await sleep(100); } return false; };
   const $ = (id) => document.getElementById(id), v = $("v");
-  await until(() => $("ver").textContent, 5000);
+  // The page is ready once it lists videos, shows the welcome screen (no folder) or says the folder has no videos.
+  await until(() => $("picker").options.length || getComputedStyle($("welcome")).display !== "none" || $("msg").textContent, 15000);
   const out = { title: document.title, version: $("ver").textContent, videos: $("picker").options.length,
     welcome: getComputedStyle($("welcome")).display !== "none", updateButton: getComputedStyle($("upd")).display !== "none" };
   if (!out.videos) return out;

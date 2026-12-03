@@ -57,8 +57,9 @@ be a real program that is installed like his other apps and does not run through
   `frame-notes-v<version>` that has a `Frame-Notes-Setup-<version>.exe`, download it to the temp folder,
   check its size (and SHA-256 when GitHub gives one), run it silently and quit; the installer reopens
   Frame Notes. With no such release the button says "Up to date".
-- Installer: electron-builder, NSIS, one click, per user, into `%LOCALAPPDATA%\Programs\Frame Notes`.
-  A small NSIS include removes the old script files from that folder first.
+- Installer: electron-builder, NSIS, one click, per user, into `%LOCALAPPDATA%\Programsrame-notes`
+  (electron-builder names the folder after the package). A small NSIS include removes the 1.2 script
+  files from `%LOCALAPPDATA%\Programs\Frame Notes`, and that folder if it is then empty.
 - The old launchers (`Frame Notes.vbs`, `Frame Notes.cmd`, `app.cmd`, `Install-Shortcuts.ps1`) are
   deleted from the repository; `pick-folder.ps1` stays for the command-line mode on Windows.
   `install.ps1` becomes "download the newest installer and run it". The icon the old script drew is
