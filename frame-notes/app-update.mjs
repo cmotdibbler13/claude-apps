@@ -44,9 +44,12 @@ export async function downloadInstaller(rel, dir, fetchImpl = fetch) {
   const hash = crypto.createHash("sha256");
   let size = 0;
   const out = await fsp.open(file, "w");
+  let dropped = false;
   try {
     for await (const chunk of r.body) { size += chunk.length; hash.update(chunk); await out.write(chunk); }
-  } finally { await out.close(); }
+  } catch { dropped = true; }
+  finally { await out.close(); }
+  if (dropped) { await fsp.rm(file, { force: true }); throw new Error("The update download was interrupted. Try again."); }
   const problem = size !== rel.size ? "The update download was incomplete. Try again."
     : rel.sha256 && hash.digest("hex") !== rel.sha256 ? "The update download doesn't match its checksum, so it was thrown away. Try again."
     : null;
@@ -54,7 +57,8 @@ export async function downloadInstaller(rel, dir, fetchImpl = fetch) {
   return file;
 }
 
-/** The updater the engine's Update button uses inside the app. run(file, args) starts the installer; quit() closes the app. */
+/** The updater the engine's Update button uses inside the app. run(file, args) starts the installer (it may return
+ *  a promise that rejects if it can't be started); quit() closes the app. */
 export function installerUpdater({ current, tmpDir, run, quit, fetchImpl = fetch }) {
   return {
     async check() {
@@ -67,7 +71,9 @@ export function installerUpdater({ current, tmpDir, run, quit, fetchImpl = fetch
       const rel = await latestRelease(current, fetchImpl);
       if (!rel) return { updated: false, version: current };
       const file = await downloadInstaller(rel, tmpDir, fetchImpl);
-      run(file, ["--updated", "/S", "--force-run"]);
+      // Only quit once the installer really is running: if Windows or an antivirus refuses to start it, stay open and say so.
+      try { await run(file, ["--updated", "/S", "--force-run"]); }
+      catch (e) { throw new Error("The update was downloaded but Windows wouldn't start it: " + String(e.message || e)); }
       quit();
       return { updated: true, version: rel.version };
     },

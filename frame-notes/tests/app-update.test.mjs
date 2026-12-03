@@ -120,3 +120,23 @@ test("installing does nothing when there is no newer version, or the download fa
     assert.deepEqual(calls, []);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
+
+test("a download that drops part-way leaves no file and says it was interrupted", async () => {
+  const dir = await tmp();
+  try {
+    const r = pickRelease([rel("1.4.0")], "1.3.0");
+    const dropped = async () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([104, 101])); c.error(new Error("socket hang up")); } }));
+    await assert.rejects(downloadInstaller(r, dir, dropped), /interrupted/);
+    assert.deepEqual(await fs.readdir(dir), []);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("if Windows won't start the installer, the update fails and Frame Notes stays open", async () => {
+  const dir = await tmp();
+  try {
+    const calls = [];
+    const u = installerUpdater({ current: "1.3.0", tmpDir: dir, run: async () => { throw new Error("spawn EACCES"); }, quit: () => calls.push("quit"), fetchImpl: api([rel("1.4.0")]) });
+    await assert.rejects(u.apply(), /wouldn't start it.*EACCES/);
+    assert.deepEqual(calls, []);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});

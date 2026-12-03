@@ -76,7 +76,11 @@ async function start() {
   // Updates come as installers, so only the installed program offers them.
   const updater = app.isPackaged && !test ? installerUpdater({
     current: app.getVersion(), tmpDir: path.join(app.getPath("temp"), "frame-notes-update"),
-    run: (file, a) => spawn(file, a, { detached: true, stdio: "ignore" }).unref(),
+    run: (file, a) => new Promise((resolve, reject) => {
+      const child = spawn(file, a, { detached: true, stdio: "ignore" });
+      child.once("error", reject);
+      child.once("spawn", () => { child.unref(); resolve(); });
+    }),
     quit: () => setTimeout(() => app.quit(), 800),
   }) : null;
 

@@ -85,10 +85,13 @@ export function notesMarkdown(all) {
   return lines.join("\n");
 }
 
+/** windowsHide: the Windows app has no console, so without it ffprobe would flash one up for every video. */
+export const PROBE_OPTIONS = { timeout: 15000, windowsHide: true };
+
 function probe(file) {
   return new Promise((resolve) => {
     execFile("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate,codec_name,width,height:format=duration", "-of", "json", file],
-      { timeout: 15000 }, (err, stdout) => {
+      PROBE_OPTIONS, (err, stdout) => {
         if (err) return resolve(null);
         try {
           const j = JSON.parse(stdout); const s = j.streams?.[0] || {};

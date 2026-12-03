@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { safeJoin, notesName, timecode, notesMarkdown, listVideos, createServer } from "../server.mjs";
+import { safeJoin, notesName, timecode, notesMarkdown, listVideos, createServer, PROBE_OPTIONS } from "../server.mjs";
 
 test("safeJoin keeps paths inside the folder", () => {
   const root = path.resolve("/films/a");
@@ -136,4 +136,9 @@ test("setRoot switches an open app to another folder", async () => {
     assert.deepEqual((await (await fetch(base + "/api/videos")).json()).map((v) => v.path), ["two.mp4"]);
     assert.equal((await (await fetch(base + "/api/info")).json()).root, path.resolve(b));
   } finally { server.close(); await fs.rm(a, { recursive: true, force: true }); await fs.rm(b, { recursive: true, force: true }); }
+});
+
+test("reading a video's frame rate never opens a console window", () => {
+  // The Windows app has no console of its own, so without this ffprobe flashes one up for every video.
+  assert.equal(PROBE_OPTIONS.windowsHide, true);
 });
