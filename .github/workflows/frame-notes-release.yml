@@ -1,0 +1,94 @@
+# Builds the Frame Notes installer and publishes it as a release whenever frame-notes/VERSION changes on main.
+# To release: add a "## <version>" section to frame-notes/CHANGELOG.md, set VERSION and the version in
+# package.json to the same number, and push to main. Nothing is published if the tests or the self-test fail.
+# It is safe to run again (Actions page, Run workflow): a version that is already released is left alone.
+name: Frame Notes release
+
+on:
+  push:
+    branches: [main]
+    paths: ['frame-notes/VERSION', '.github/workflows/frame-notes-release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: frame-notes-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Only ever from main: a run started by hand on another branch must not publish what installed copies would then offer.
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: frame-notes
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Read the version and see whether it is already released
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          if ($v -notmatch '^\d+(\.\d+){1,3}$') { throw "VERSION is '$v', which is not a version number." }
+          $names = gh release view "frame-notes-v$v" --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name' 2>$null
+          $exists = $LASTEXITCODE -eq 0
+          $released = $exists -and (@($names) -contains "Frame-Notes-Setup-$v.exe")
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "exists=$("$exists".ToLower())" >> $env:GITHUB_OUTPUT
+          "released=$("$released".ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "Frame Notes ${v}: release exists: $exists, installer attached: $released"
+          $global:LASTEXITCODE = 0
+
+      - name: Install the build tools
+        if: steps.v.outputs.released != 'true'
+        run: npm ci
+
+      - name: Run the tests
+        if: steps.v.outputs.released != 'true'
+        run: npm test
+
+      - name: Check the release notes exist
+        if: steps.v.outputs.released != 'true'
+        run: node build/release-notes.mjs "${{ steps.v.outputs.version }}" "$env:RUNNER_TEMP/notes.md"
+
+      - name: Build the installer
+        if: steps.v.outputs.released != 'true'
+        run: npm run dist
+
+      - name: Self-test the packaged program
+        if: steps.v.outputs.released != 'true'
+        timeout-minutes: 8
+        run: |
+          $clips = Join-Path $env:RUNNER_TEMP 'clips'
+          $out = Join-Path $env:RUNNER_TEMP 'self-test'
+          New-Item -ItemType Directory -Force $clips | Out-Null
+          Copy-Item tests/fixtures/clip.mp4 $clips
+          $p = Start-Process -FilePath 'dist/win-unpacked/Frame Notes.exe' -ArgumentList '--self-test', "`"$clips`"", "`"$out`"" -Wait -PassThru
+          if (Test-Path "$out\result.json") { Get-Content "$out\result.json" }
+          if ($p.ExitCode -ne 0) { throw "The packaged program failed its self-test (exit code $($p.ExitCode))." }
+
+      - name: Publish the release
+        if: steps.v.outputs.released != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = '${{ steps.v.outputs.version }}'
+          $setup = "dist/Frame-Notes-Setup-$v.exe"
+          if (-not (Test-Path $setup)) { throw "$setup was not built." }
+          if ('${{ steps.v.outputs.exists }}' -eq 'true') {
+            # The release is there but its installer isn't (an earlier run was cut short): add it.
+            gh release upload "frame-notes-v$v" $setup --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create "frame-notes-v$v" $setup --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Frame Notes $v" --notes-file "$env:RUNNER_TEMP/notes.md"
+          }

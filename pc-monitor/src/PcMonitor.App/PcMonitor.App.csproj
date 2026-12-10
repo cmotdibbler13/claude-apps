@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <AssemblyName>PcMonitor</AssemblyName>
+    <RootNamespace>PcMonitor.App</RootNamespace>
+    <Product>PC Monitor</Product>
+    <AssemblyTitle>PC Monitor</AssemblyTitle>
+    <Version>1.2.1</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- English only: leaves the other languages' copies of the runtime's messages out of the install. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Per-monitor DPI is set in app.manifest because this is a WPF app; WinForms is only here for the tray icon. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="PcMonitor.App.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- WinForms is only used for the tray icon; keep its namespaces from clashing with WPF's. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PcMonitor.Core\PcMonitor.Core.csproj" />
+    <ProjectReference Include="..\PcMonitor.Hardware\PcMonitor.Hardware.csproj" />
+    <ProjectReference Include="..\PcMonitor.SystemHealth\PcMonitor.SystemHealth.csproj" />
+  </ItemGroup>
+
+</Project>

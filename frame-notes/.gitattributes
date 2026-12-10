@@ -1,0 +1,4 @@
+*.ps1 text eol=crlf
+*.nsh text eol=crlf
+*.ico binary
+*.mp4 binary

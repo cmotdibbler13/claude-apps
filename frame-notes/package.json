@@ -1,0 +1,40 @@
+{
+  "name": "frame-notes",
+  "version": "1.3.3",
+  "description": "Watch a film, click on any frame and leave a note for Claude Code to fix",
+  "author": "cmotdibbler13",
+  "type": "module",
+  "main": "main.mjs",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.mjs",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.cmotdibbler13.framenotes",
+    "productName": "Frame Notes",
+    "copyright": "MIT licence",
+    "files": ["main.mjs", "preload.cjs", "self-test.mjs", "server.mjs", "preview.mjs", "updater.mjs", "app-update.mjs", "app-helpers.mjs", "public/**", "VERSION"],
+    "directories": { "output": "dist", "buildResources": "build" },
+    "publish": null,
+    "electronLanguages": ["en-GB", "en-US"],
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "public/icon.ico" },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Frame-Notes-Setup-${version}.exe",
+      "shortcutName": "Frame Notes",
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "include": "build/installer.nsh"
+    }
+  }
+}
