@@ -50,9 +50,9 @@ test("The user's choose, redo and score choice on the cards are marked as their"
   assert.match(redo, /if \(!paid\(id, clipEstimate\(id\)\)\) return;/); // the press-again cost check stays
 });
 
-test("the version label is v43", () => {
+test("the version label is v45", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-  assert.match(html, /<span class="ver"[^>]*>v43<\/span>/);
+  assert.match(html, /<span class="ver"[^>]*>v45<\/span>/);
 });
 
 test("a replaced director's moves can't land on the film: own() checks this director, and the slot waits for the old one", () => {
