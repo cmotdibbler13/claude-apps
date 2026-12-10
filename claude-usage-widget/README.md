@@ -53,8 +53,9 @@ Notes:
 ## Setup
 
 1. Have Claude Code installed and signed in with your subscription (`claude auth login`).
-   This sign-in is separate from the Claude desktop app's. If the strip stops updating and
-   the hover text says Claude Code sent no usage figures, run `claude auth login` again.
+   This sign-in is separate from the Claude desktop app's. If it ever lapses, the strip says
+   **Claude Code signed out / Click to sign in**: click it and finish the sign-in in the window
+   and browser that open. The strip checks again as soon as that window closes.
 2. Create the shortcuts:
    ```
    powershell -ExecutionPolicy Bypass -File Install-Shortcuts.ps1
@@ -86,7 +87,9 @@ conhost --headless powershell -NoProfile -ExecutionPolicy Bypass -File ClaudeUsa
 
 - **Desktop shortcut**: starts the widget, or restarts it if it is already running.
 - **Left-click**: ask Claude Code for fresh numbers now (a small dot shows while it checks).
-- **Right-click**: Check now, open the claude.ai usage page in your browser, Quit.
+  When the `claude` command-line tool is signed out, a click opens a window running
+  `claude auth login` instead; you sign in there and in your browser.
+- **Right-click**: Check now, Sign in to Claude Code, open the claude.ai usage page in your browser, Quit.
 - **Hover**: both windows with "resets in ...", and when Claude Code last reported.
 - `--` means no data yet (hover to see why).
 

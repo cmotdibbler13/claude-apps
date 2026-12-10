@@ -2,7 +2,8 @@
 .SYNOPSIS
   Shows Claude 5-hour and 7-day usage as a small strip on the Windows taskbar, left of the clock/tray.
 .NOTES
-  Left-click: check now.  Right-click: menu (refresh, open claude.ai usage, quit).
+  Left-click: check now (or, when the claude command-line tool is signed out, open a window to sign in).
+  Right-click: menu (check now, sign in to Claude Code, open claude.ai usage, quit).
   The numbers live in a small local file with two feeds, both Claude Code's own documented features:
     1. Every -CheckMinutes the widget runs `claude -p "/usage"` in the background. Claude Code
        looks up the account-wide figures (desktop app and claude.ai included) and prints them.
@@ -82,6 +83,8 @@ $state = [pscustomobject]@{
     Checking = $false  # a background /usage check is running
     Async = $null      # IAsyncResult of the running check
     PS    = $null      # PowerShell instance running the check
+    SignedOut = $false # the last check said the claude command-line tool is signed out
+    SignIn = $null     # the sign-in window's process while it is open
     Bg    =[System.Drawing.Color]::FromArgb(32, 32, 32)
     Fg    = [System.Drawing.Color]::White
 }
@@ -140,9 +143,11 @@ function Update-Tooltip {
         $lines += 'No usage data yet.'
     }
     if ($state.Checking) { $lines += 'Checking now...' }
+    if ($state.SignIn) { $lines += 'Sign-in window is open.' }
     if ($state.CheckError) { $lines += "Check failed: $($state.CheckError)" }
     if ($state.Error) { $lines += "Error: $($state.Error)" }
-    $lines += 'Click to check now - right-click for menu'
+    if ($state.SignedOut) { $lines += 'Click to sign in - right-click for menu' }
+    else { $lines += 'Click to check now - right-click for menu' }
     $tip.SetToolTip($form, ($lines -join "`r`n"))
 }
 
@@ -181,7 +186,25 @@ function Complete-CheckIfDone {
         $state.PS.Dispose(); $state.PS = $null; $state.Async = $null
         $state.Checking = $false
     }
+    $state.SignedOut = Test-SignedOutError $state.CheckError
     Update-Usage
+}
+
+# --- Sign in again (opens Claude Code's own `claude auth login` in a window) ---
+function Start-SignIn {
+    if ($state.SignIn -and -not $state.SignIn.HasExited) { return }   # already open
+    try {
+        $l = Get-SignInLauncher
+        $state.SignIn = Start-Process -FilePath $l.FilePath -ArgumentList $l.Arguments -PassThru
+    } catch { $state.CheckError = "Couldn't open the sign-in window: $($_.Exception.Message)" }
+    Update-Tooltip
+}
+
+function Complete-SignInIfDone {
+    # When the sign-in window closes, check straight away so the strip shows the result.
+    if (-not $state.SignIn -or -not $state.SignIn.HasExited) { return }
+    $state.SignIn.Dispose(); $state.SignIn = $null
+    Start-Check
 }
 
 $form.Add_Paint({
@@ -215,7 +238,13 @@ $form.Add_Paint({
     $left = $mx + $mw + 8
     $colW = [int](($form.Width - $left - $pad - 6) / 2)
     $labels = @('5h', '7d')
-    for ($i = 0; $i -lt 2; $i++) {
+    if ($state.SignedOut) {
+        # Signed out: the strip becomes the sign-in button.
+        $line2 = if ($state.SignIn) { 'Signing in...' } else { 'Click to sign in' }
+        $g.DrawString('Claude Code signed out', $fontLabel, $dim, [single]($left - 2), [single]3)
+        $g.DrawString($line2, $fontValue, $fg, [single]($left - 2), [single]18)
+    }
+    for ($i = 0; $i -lt 2 -and -not $state.SignedOut; $i++) {
         $x = $left + $i * ($colW + 6)
         $win = $null
         if ($state.Model) { $win = if ($i -eq 0) { $state.Model.FiveHour } else { $state.Model.SevenDay } }
@@ -246,6 +275,7 @@ $script:tick = 0
 $poll.Add_Tick({
     $script:tick++
     Complete-CheckIfDone
+    Complete-SignInIfDone
     if ($script:tick % 2 -eq 0) { Set-Placement }                    # every 2 s: follow taskbar/tray changes
     if ($script:tick % $RefreshSeconds -eq 0) { Update-Usage }       # every RefreshSeconds: re-read the file
     if ($CheckMinutes -gt 0 -and $script:tick % ($CheckMinutes * 60) -eq 0) { Start-Check }   # ask Claude Code for /usage
@@ -254,11 +284,16 @@ $poll.Add_Tick({
 # --- Interaction -----------------------------------------------------------
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 [void]$menu.Items.Add('Check now', $null, { Start-Check })
+[void]$menu.Items.Add('Sign in to Claude Code...', $null, { Start-SignIn })
 [void]$menu.Items.Add('Open claude.ai usage', $null, { Start-Process 'https://claude.ai/settings/usage' })
 [void]$menu.Items.Add('-')
 [void]$menu.Items.Add('Quit', $null, { $form.Close() })
 $form.ContextMenuStrip = $menu
-$form.Add_MouseClick({ param($s, $e) if ($e.Button -eq 'Left') { Start-Check } })
+$form.Add_MouseClick({
+    param($s, $e)
+    if ($e.Button -ne 'Left') { return }
+    if ($state.SignedOut) { Start-SignIn } else { Start-Check }
+})
 
 $form.Add_Shown({
     # WS_EX_TOOLWINDOW (0x80) hides it from Alt+Tab; WS_EX_NOACTIVATE (0x08000000) stops focus stealing
@@ -270,7 +305,7 @@ $form.Add_Shown({
     Start-Check
     $poll.Start()
 })
-$form.Add_FormClosed({ $poll.Stop(); if ($state.PS) { $state.PS.Dispose() }; $mutex.ReleaseMutex() })
+$form.Add_FormClosed({ $poll.Stop(); if ($state.PS) { $state.PS.Dispose() }; if ($state.SignIn) { $state.SignIn.Dispose() }; $mutex.ReleaseMutex() })
 
 # Re-sample the taskbar colour when the system theme changes
 [Microsoft.Win32.SystemEvents]::add_UserPreferenceChanged({ Set-Theme; $form.Invalidate() })

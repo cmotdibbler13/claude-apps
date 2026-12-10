@@ -243,6 +243,33 @@ Describe 'Test-WidgetCommandLine' {
     }
 }
 
+Describe 'Test-SignedOutError' {
+    It 'is true for the no-figures message the check gives when signed out' {
+        Test-SignedOutError "Claude Code sent no usage figures. The 'claude' command-line tool is probably signed out" | Should Be $true
+    }
+    It 'is false for other check failures and for nothing' {
+        Test-SignedOutError 'Claude Code did not answer /usage within 60 s.' | Should Be $false
+        Test-SignedOutError $null | Should Be $false
+    }
+}
+
+Describe 'Get-SignInLauncher' {
+    $l = Get-SignInLauncher -ClaudePath "C:\it's here\claude.exe" -SystemRoot 'C:\Windows'
+    $script = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(($l.Arguments -split ' ')[-1]))
+    It 'opens a visible PowerShell window, not a hidden one' {
+        $l.FilePath | Should Be 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+        $l.Arguments | Should Match '-EncodedCommand '
+        $l.Arguments | Should Not Match 'Hidden'
+    }
+    It 'runs claude auth login with the path quoted safely' {
+        $script | Should Match ([regex]::Escape("& 'C:\it''s here\claude.exe' auth login"))
+    }
+    It 'leaves the window open when sign-in does not finish' {
+        $script | Should Match 'LASTEXITCODE'
+        $script | Should Match 'Read-Host'
+    }
+}
+
 Describe 'No network or credential access' {
     It 'the module and scripts never touch the login file or the network' {
         $root = Join-Path $here '..'

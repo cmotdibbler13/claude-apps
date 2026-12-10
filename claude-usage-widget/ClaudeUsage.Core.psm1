@@ -130,10 +130,50 @@ function Update-UsageFromCli {
     if ($report) { $snapshot = ConvertFrom-UsageReport $report }
     if ($null -eq $snapshot) {
         # The usual cause: the command-line tool is signed out. Its sign-in is separate from the desktop app's.
-        throw "Claude Code sent no usage figures. The 'claude' command-line tool is probably signed out (the desktop app's sign-in does not count). Open a terminal and run: claude auth login"
+        throw "$($script:SignedOutPrefix) The 'claude' command-line tool is probably signed out (the desktop app's sign-in does not count). Click the strip to sign in, or open a terminal and run: claude auth login"
     }
     Save-UsageSnapshot -Path $Path -Snapshot $snapshot
     $snapshot
+}
+
+$script:SignedOutPrefix = 'Claude Code sent no usage figures.'
+
+function Test-SignedOutError {
+    <# True when a check failure message is the one Update-UsageFromCli gives when the CLI is signed out. #>
+    param([string]$Message)
+    [bool]($Message -and $Message.StartsWith($script:SignedOutPrefix))
+}
+
+function Get-SignInLauncher {
+    <#
+      Program and arguments for a visible PowerShell window that runs Claude Code's own
+      `claude auth login`. The person signs in there and in their browser; the widget only opens
+      the window. On success the window closes after a few seconds; otherwise it waits for Enter
+      so the message can be read.
+    #>
+    param([string]$ClaudePath = (Find-ClaudeCli), [string]$SystemRoot = $env:SystemRoot)
+    $quoted = "'" + $ClaudePath.Replace("'", "''") + "'"
+    $script = @"
+`$Host.UI.RawUI.WindowTitle = 'Sign in to Claude Code'
+Write-Host 'Signing in the claude command-line tool for the usage widget.'
+Write-Host 'Follow the steps here and in your browser.'
+Write-Host ''
+& $quoted auth login
+if (`$LASTEXITCODE -eq 0) {
+    Write-Host ''
+    Write-Host 'Signed in. The usage strip will update in a moment. This window closes in 5 seconds.'
+    Start-Sleep -Seconds 5
+} else {
+    Write-Host ''
+    Write-Host 'Sign-in did not finish. You can try again from the strip, or run: claude auth login'
+    [void](Read-Host 'Press Enter to close')
+}
+"@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    [pscustomobject]@{
+        FilePath  = Join-Path $SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        Arguments = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    }
 }
 
 function Merge-UsageSnapshot {
@@ -300,4 +340,5 @@ function Get-WidgetProcessId {
 Export-ModuleMember -Function Get-UsageFilePath, ConvertFrom-StatusLineInput, Merge-UsageSnapshot, Save-UsageSnapshot,
     ConvertFrom-UsageReport, Select-UsageReport, Find-ClaudeCli, Invoke-ClaudeUsageCommand, Update-UsageFromCli,
     Format-StatusLine, Read-UsageSnapshot, Format-Age, Get-UsageColor, Format-ResetIn, Get-WidgetBounds,
-    Get-TextColorFor, Get-MascotShape, Get-WidgetLauncher, Test-WidgetCommandLine, Get-WidgetProcessId
+    Get-TextColorFor, Get-MascotShape, Get-WidgetLauncher, Test-WidgetCommandLine, Get-WidgetProcessId,
+    Test-SignedOutError, Get-SignInLauncher
