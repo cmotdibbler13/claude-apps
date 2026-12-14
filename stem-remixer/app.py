@@ -17,7 +17,9 @@ import tkinter.messagebox as messagebox
 import tkinter.simpledialog as simpledialog
 
 import customtkinter as ctk
+import numpy as np
 
+import borrow
 import separator
 import updater
 from mixer import (MAX_EQ, MAX_PITCH, MAX_TEMPO, MAX_VOLUME, MIN_TEMPO, NUMBER_KEYS, Mixer, Player,
@@ -102,7 +104,8 @@ class StemLane:
     def __init__(self, app, parent, stem: Stem, scale: float):
         self.app = app
         self.stem = stem
-        self.colour = STEM_COLOURS.get(stem.name, INK_MUTED)
+        self.borrowed = app.borrowed_info(stem.name)   # None for the song's own stems
+        self.colour = STEM_COLOURS.get(borrow.base_stem(stem.name), INK_MUTED)
         self.peaks = waveform_peaks(stem.data)
         self.scale = scale
         self._shape = None
@@ -122,7 +125,8 @@ class StemLane:
 
         head = ctk.CTkFrame(self.frame, fg_color="transparent")
         head.grid(row=0, column=1, sticky="sw", padx=(12, 8), pady=(8, 0))
-        ctk.CTkLabel(head, text=stem.name.capitalize(), text_color=INK, width=70,
+        title = borrow.base_stem(stem.name).capitalize() + (" +" if self.borrowed else "")
+        ctk.CTkLabel(head, text=title, text_color=INK, width=70,
                      anchor="w", font=ctk.CTkFont(size=15, weight="bold")).pack(side="left")
         self.mute_btn = self._toggle(head, "M", self._on_mute)
         self.mute_btn.pack(side="left", padx=(4, 4))
@@ -154,6 +158,21 @@ class StemLane:
         self.pan_text = ctk.CTkLabel(knobs, text="", text_color=INK_MUTED,
                                      width=44, anchor="e")
         self.pan_text.grid(row=1, column=2)
+        if self.borrowed:
+            # Where this part came from, and buttons to remake or drop it.
+            extra = ctk.CTkFrame(knobs, fg_color="transparent")
+            extra.grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            ctk.CTkLabel(extra, text=borrow.describe(self.borrowed), text_color=INK_FAINT,
+                         font=ctk.CTkFont(size=11), anchor="w", wraplength=190,
+                         justify="left").pack(side="top", anchor="w")
+            buttons = ctk.CTkFrame(extra, fg_color="transparent")
+            buttons.pack(side="top", anchor="w", pady=(2, 0))
+            for text, command in (("Adjust…", lambda: app.adjust_borrowed(stem.name)),
+                                  ("Remove", lambda: app.remove_borrowed(stem.name))):
+                ctk.CTkButton(buttons, text=text, command=command, width=64, height=22,
+                              corner_radius=0, fg_color=SURFACE_000, hover_color=SURFACE_300,
+                              text_color=INK, font=ctk.CTkFont(size=12)).pack(
+                                  side="left", padx=(0, 6))
         # Double-click a slider to put it back.
         self.volume.bind("<Double-Button-1>", lambda _e: self._set(volume=1.0))
         self.pan.bind("<Double-Button-1>", lambda _e: self._set(pan=0.0))
@@ -420,6 +439,8 @@ class StemRemixerApp(ctk.CTk):
         self._shown_step = None     # the chain entry the lanes are showing
         self._update = None         # (version, branch) of a newer version, once found
         self._updating = False
+        self._after_split = None    # what to do with a finished split instead of opening it
+        self.borrow_dialog = None
 
         self._build()
         self.bind("<space>", self._on_space)
@@ -451,7 +472,7 @@ class StemRemixerApp(ctk.CTk):
 
         top = ctk.CTkFrame(self, fg_color=SURFACE_100, corner_radius=0)
         top.grid(row=0, column=0, sticky="ew")
-        top.grid_columnconfigure(5, weight=1)
+        top.grid_columnconfigure(6, weight=1)
         self.open_btn = self._button(top, "Open song…", self._on_open, primary=True, width=120)
         self.open_btn.grid(row=0, column=0, padx=(16, 8), pady=12)
         self.model_label = tk.StringVar(value=separator.DEFAULT_MODEL_LABEL)
@@ -467,10 +488,12 @@ class StemRemixerApp(ctk.CTk):
         self.show_btn.grid(row=0, column=3, padx=(0, 8))
         self.reset_btn = self._button(top, "Reset mix", self._on_reset, width=90)
         self.reset_btn.grid(row=0, column=4)
+        self.borrow_btn = self._button(top, "Add part…", self._on_borrow, width=90)
+        self.borrow_btn.grid(row=0, column=5, padx=(8, 0))
         self.song_label = ctk.CTkLabel(top, text="", text_color=INK_MUTED, anchor="e")
-        self.song_label.grid(row=0, column=5, sticky="e", padx=(16, 12))
+        self.song_label.grid(row=0, column=6, sticky="e", padx=(16, 12))
         self.update_btn = self._button(top, "Update", self._on_update, width=80)
-        self.update_btn.grid(row=0, column=6, padx=(0, 16))
+        self.update_btn.grid(row=0, column=7, padx=(0, 16))
 
         status = ctk.CTkFrame(self, fg_color="transparent")
         status.grid(row=1, column=0, sticky="ew", padx=16, pady=(10, 6))
@@ -594,6 +617,8 @@ class StemRemixerApp(ctk.CTk):
             widget.configure(state=loaded)
         for widget in (self.open_btn, self.folder_btn, self.model_menu):
             widget.configure(state=idle)
+        # Borrowing needs the song's project.json to record the part in.
+        self.borrow_btn.configure(state=loaded if self.project is not None else "disabled")
 
     # ----------------------------------------------------- opening a song
 
@@ -657,9 +682,13 @@ class StemRemixerApp(ctk.CTk):
                              "hear it. Right-click a section to change its tempo or crossfade, "
                              "then Export mix saves the chain once through.")
 
-    def _start_split(self, path, folder, model):
+    def _start_split(self, path, folder, model, then=None):
+        """Split `path` into `folder`. When it is done it is opened, or, given
+        `then`, then(folder, project) is called instead (the song that was
+        open stays open)."""
         self._save_mix()
         self.player.stop()
+        self._after_split = then
         self._splitting = True
         self._split_started = time.monotonic()
         self._cancel.clear()
@@ -750,11 +779,21 @@ class StemRemixerApp(ctk.CTk):
             self._on_close()
         elif kind == "done":
             self._split_finished()
-            self._load(event[1], event[2])
+            then, self._after_split = self._after_split, None
+            if then is not None:
+                then(event[1], event[2])
+            else:
+                self._load(event[1], event[2])
         elif kind == "cancelled":
+            self._after_split = None
             self._split_finished()
             self._set_status("Split cancelled.")
+        elif kind in ("borrow-ready", "borrow-failed", "borrow-bpm"):
+            dialog = self.borrow_dialog
+            if dialog is not None and dialog.alive() and event[1] is dialog:
+                dialog.handle(kind, *event[2:])
         elif kind == "failed":
+            self._after_split = None
             self._split_finished()
             self._set_status("The split didn't finish.", WARN)
             messagebox.showerror("Stem Remixer", event[1])
@@ -769,6 +808,9 @@ class StemRemixerApp(ctk.CTk):
         except Exception as err:
             messagebox.showerror("Stem Remixer", f"Couldn't open those stems.\n\n({err})")
             return
+        dialog = self.borrow_dialog
+        if dialog is not None and dialog.alive() and dialog.folder != folder:
+            dialog.destroy()   # it was adding a part to the song that is closing
         self.mixer = Mixer([Stem(name, audio[name]) for name in names], rate)
         if project:
             self.mixer.apply_settings(project.get("mix", {}))
@@ -1226,6 +1268,76 @@ class StemRemixerApp(ctk.CTk):
         self._show_loop()
         self._set_status("Mix reset.")
 
+    # ------------------------------------------------ parts from other songs
+
+    def borrowed_info(self, name):
+        """What a borrowed lane was made from, or None for the song's own stems."""
+        if not self.project:
+            return None
+        return self.project.get(borrow.BORROWED_KEY, {}).get(name)
+
+    def _on_borrow(self):
+        if self.mixer is None or self.project is None or self._splitting:
+            return
+        self.open_borrow_dialog()
+
+    def open_borrow_dialog(self, edit=None, prefer=None):
+        if self.borrow_dialog is not None and self.borrow_dialog.alive():
+            self.borrow_dialog.destroy()
+        self.borrow_dialog = BorrowDialog(self, edit=edit, prefer=prefer)
+
+    def adjust_borrowed(self, name):
+        info = self.borrowed_info(name)
+        if info is None:
+            return
+        if separator.read_project(info.get("from", "")) is None:
+            messagebox.showinfo(
+                "Stem Remixer", f"The song this part came from ({borrow.song_title(info.get('from', ''))}) "
+                "isn't in the Stems folder any more, so it can't be remade. You can still mix it, "
+                "or remove it.")
+            return
+        self.open_borrow_dialog(edit=name)
+
+    def remove_borrowed(self, name):
+        info = self.borrowed_info(name)
+        if info is None or self.project is None:
+            return
+        part = borrow.base_stem(name)
+        if not messagebox.askyesno(
+                "Stem Remixer", f"Remove the {part} borrowed {borrow.describe(info).split(' · ')[0]}?\n\n"
+                "Its lane goes, and its WAV in this song's folder is deleted. "
+                "The other song isn't touched, so you can add it again."):
+            return
+        self._save_mix()
+        position = self.mixer.position if self.mixer else 0.0
+        try:
+            borrow.remove(self.folder, self.project, name)
+        except OSError as err:
+            messagebox.showerror("Stem Remixer", f"Couldn't remove it.\n\n({err})")
+            return
+        self._reload(position)
+        self._set_status(f"Removed the borrowed {part}.")
+
+    def save_borrowed(self, name, info, audio):
+        """Keep a finished borrowed part as a lane of this song (a new lane if
+        `name` is None), then reopen the song with it. Returns the lane name."""
+        self._save_mix()
+        position = self.mixer.position if self.mixer else 0.0
+        name = borrow.add_or_update(self.folder, self.project, name, info, audio,
+                                    self.mixer.samplerate)
+        self._reload(position)
+        return name
+
+    def _reload(self, position):
+        """Open the same song again (after its lanes changed), at the same place."""
+        project, self.project = self.project, None   # already saved; don't save over it
+        self._load(self.folder, project)
+        if self.project is None:
+            self.project = project   # it couldn't be read: keep what we had
+        if self.mixer is not None:
+            self.mixer.seek(position)
+            self.place_playheads()
+
     # -------------------------------------------------------------- files
 
     def _on_show_folder(self):
@@ -1335,3 +1447,344 @@ class StemRemixerApp(ctk.CTk):
         width = self.master_meter.winfo_width()
         self.master_meter.coords(self._master_bar, 0, 0, width * meter_fraction(level), 3)
         self.master_meter.itemconfigure(self._master_bar, fill=WARN if level > 1.0 else BRASS)
+
+
+def parse_number(text):
+    """A number typed in a box (a comma works as the decimal point), or None."""
+    try:
+        return float(str(text).strip().replace(",", "."))
+    except ValueError:
+        return None
+
+
+class BorrowDialog(ctk.CTkToplevel):
+    """Borrow a part (drums, say) from another split song as a new lane of
+    the song that is open, with its tempo matched and its beats lined up.
+    It stays open after Add, so the offset can be nudged and the part
+    updated by ear."""
+
+    def __init__(self, app, edit=None, prefer=None):
+        super().__init__(app)
+        self.app = app
+        self.edit = edit                 # the lane being adjusted (None: a new one)
+        self.folder = app.folder         # the song the part goes into
+        self.busy = False
+        self.prepared = None             # (key, audio at speed and rate) kept between updates
+        self._auto_bpm = {}              # "this"/"other": the estimate shown in that box
+        info = app.borrowed_info(edit) if edit else None
+        self.title("Adjust borrowed part" if edit else "Add a part from another song")
+        self.configure(fg_color=SURFACE_100)
+        self.resizable(False, False)
+        self.transient(app)
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+
+        self.songs = borrow.split_songs(STEMS_DIR, exclude=self.folder)
+        if info:
+            source = os.path.normcase(os.path.abspath(info["from"]))
+            self.songs = [s for s in self.songs
+                          if os.path.normcase(os.path.abspath(s[1])) == source] or self.songs
+        labels = [os.path.basename(folder) for _title, folder, _stems in self.songs]
+
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=20, pady=16)
+        menu = dict(height=30, corner_radius=0, fg_color=SURFACE_200, button_color=SURFACE_300,
+                    button_hover_color=RULE, text_color=INK, dropdown_fg_color=SURFACE_200,
+                    dropdown_hover_color=SURFACE_300, dropdown_text_color=INK)
+        entry = dict(height=30, corner_radius=0, border_width=1, border_color=RULE,
+                     fg_color=SURFACE_000, text_color=INK)
+
+        def label(row, text):
+            ctk.CTkLabel(body, text=text, text_color=INK_FAINT, anchor="w").grid(
+                row=row, column=0, sticky="w", padx=(0, 12), pady=6)
+
+        label(0, "From song")
+        self.song_var = tk.StringVar(value=labels[0] if labels else "")
+        self.song_menu = ctk.CTkOptionMenu(body, variable=self.song_var, width=340,
+                                           values=labels or [" "], command=self._on_song, **menu)
+        self.song_menu.grid(row=0, column=1, columnspan=4, sticky="w")
+        self.split_btn = app._button(body, "Split another song…", self._on_split_new, width=150)
+        self.split_btn.grid(row=0, column=5, padx=(8, 0))
+
+        label(1, "Part")
+        self.part_var = tk.StringVar()
+        self.part_menu = ctk.CTkOptionMenu(body, variable=self.part_var, width=160,
+                                           values=[" "], command=lambda _v: self._forget(), **menu)
+        self.part_menu.grid(row=1, column=1, columnspan=2, sticky="w")
+
+        label(2, "Tempo (BPM)")
+        tempo = ctk.CTkFrame(body, fg_color="transparent")
+        tempo.grid(row=2, column=1, columnspan=5, sticky="w")
+        ctk.CTkLabel(tempo, text="this song", text_color=INK_MUTED).pack(side="left", padx=(0, 6))
+        self.this_bpm = ctk.CTkEntry(tempo, width=70, **entry)
+        self.this_bpm.pack(side="left")
+        ctk.CTkLabel(tempo, text="that song", text_color=INK_MUTED).pack(side="left", padx=(16, 6))
+        self.other_bpm = ctk.CTkEntry(tempo, width=70, **entry)
+        self.other_bpm.pack(side="left")
+        self.speed_text = ctk.CTkLabel(tempo, text="", text_color=INK_MUTED)
+        self.speed_text.pack(side="left", padx=(16, 0))
+        for box in (self.this_bpm, self.other_bpm):
+            box.bind("<KeyRelease>", lambda _e: self._show_speed())
+
+        label(3, "Line up")
+        line = ctk.CTkFrame(body, fg_color="transparent")
+        line.grid(row=3, column=1, columnspan=5, sticky="w")
+        self.auto_var = tk.BooleanVar(value=info is None)
+        ctk.CTkCheckBox(line, text="Line the beats up for me", variable=self.auto_var,
+                        text_color=INK, fg_color=BRASS, hover_color=BRASS_HOVER,
+                        border_color=RULE, corner_radius=0).pack(side="left", padx=(0, 16))
+        ctk.CTkLabel(line, text="offset (s)", text_color=INK_MUTED).pack(side="left", padx=(0, 6))
+        self.offset = ctk.CTkEntry(line, width=70, **entry)
+        self.offset.pack(side="left")
+        self.offset.bind("<KeyRelease>", lambda _e: self.auto_var.set(False))
+        for text, beats, seconds in (("−1 beat", -1, 0.0), ("−10 ms", 0, -0.01),
+                                     ("+10 ms", 0, 0.01), ("+1 beat", 1, 0.0)):
+            ctk.CTkButton(line, text=text, width=58, height=28, corner_radius=0,
+                          fg_color=SURFACE_200, hover_color=SURFACE_300, text_color=INK,
+                          border_width=1, border_color=RULE,
+                          command=lambda b=beats, s=seconds: self._nudge(b, s)).pack(
+                              side="left", padx=(6, 0))
+
+        self.status = ctk.CTkLabel(body, text="", text_color=INK_MUTED, anchor="w",
+                                   justify="left", wraplength=640)
+        self.status.grid(row=4, column=0, columnspan=6, sticky="w", pady=(12, 4))
+
+        buttons = ctk.CTkFrame(body, fg_color="transparent")
+        buttons.grid(row=5, column=0, columnspan=6, sticky="e", pady=(8, 0))
+        app._button(buttons, "Close", self.destroy, width=90).pack(side="right")
+        self.go_btn = app._button(buttons, "Update" if edit else "Add", self._on_go,
+                                  primary=True, width=110)
+        self.go_btn.pack(side="right", padx=(0, 8))
+
+        if info:
+            self._fill(info)
+        else:
+            self.offset.insert(0, "0.00")
+            if prefer:
+                want = os.path.basename(os.path.normpath(prefer))
+                if want in labels:
+                    self.song_var.set(want)
+            self._estimate_this()
+            self._on_song(self.song_var.get())
+        if not self.songs:
+            self.go_btn.configure(state="disabled")
+            self._say("No other song has been split yet. Press  Split another song…  to pick one; "
+                      "it is split first (a few minutes), then you come back here.")
+        self.after(50, self.lift)
+
+    # ------------------------------------------------------------ helpers
+
+    def alive(self) -> bool:
+        try:
+            return bool(self.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _say(self, text, colour=INK_MUTED):
+        self.status.configure(text=text, text_color=colour)
+
+    def _song(self):
+        """(title, folder, stems) of the song picked in the menu, or None."""
+        name = self.song_var.get()
+        for song in self.songs:
+            if os.path.basename(song[1]) == name:
+                return song
+        return None
+
+    def _set_box(self, box, value):
+        box.delete(0, "end")
+        if value is not None:
+            box.insert(0, f"{value:g}" if isinstance(value, (int, float)) else str(value))
+
+    def _fill(self, info):
+        """Show an existing borrowed part's settings, to adjust it."""
+        self.song_menu.configure(state="disabled")
+        self.split_btn.configure(state="disabled")
+        stem = info.get("stem", "")
+        self.part_menu.configure(values=[stem], state="disabled")
+        self.part_var.set(stem)
+        self._set_box(self.this_bpm, info.get("this_bpm"))
+        self._set_box(self.other_bpm, info.get("other_bpm"))
+        self._set_box(self.offset, f"{float(info.get('offset', 0.0)):.3f}")
+        self._show_speed()
+        self._say("Change the tempo or nudge the offset, then press Update and listen.")
+
+    def _forget(self):
+        self.prepared = None
+
+    def _bpms(self):
+        return parse_number(self.this_bpm.get()), parse_number(self.other_bpm.get())
+
+    def _speed(self) -> float:
+        this, other = self._bpms()
+        if not this or not other or this <= 0 or other <= 0:
+            return 1.0
+        return borrow.clamp_speed(borrow.speed_for(this, other))
+
+    def _show_speed(self):
+        this, other = self._bpms()
+        if not this or not other or this <= 0 or other <= 0:
+            self.speed_text.configure(text="type both tempos to match them")
+            return
+        speed = self._speed()
+        if abs(speed - 1.0) < 1e-4:
+            self.speed_text.configure(text="same tempo: played as it is")
+        else:
+            self.speed_text.configure(text=f"part played at {round(speed * 100, 1):g} % speed")
+
+    def _nudge(self, beats, seconds):
+        offset = parse_number(self.offset.get()) or 0.0
+        if beats:
+            this = self._bpms()[0]
+            seconds = beats * 60.0 / this if this and this > 0 else beats * 0.5
+        self._set_box(self.offset, f"{offset + seconds:.3f}")
+        self.auto_var.set(False)
+
+    # ------------------------------------------------------- tempo guesses
+
+    def _estimate(self, which, get_audio):
+        dialog, events = self, self.app._events
+
+        def work():
+            try:
+                audio, rate = get_audio()
+                value = borrow.estimate_bpm(audio, rate) if audio is not None else None
+            except Exception:
+                value = None
+            events.put(("borrow-bpm", dialog, which, value))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _estimate_this(self):
+        mixer, own = self.app.mixer, set(borrow.own_stems(self.app.project))
+        stems = [s.source for s in mixer.stems if s.name in own]
+        rate = mixer.samplerate
+        self.this_bpm.configure(placeholder_text="finding…")
+        self._estimate("this", lambda: (np.sum(stems, axis=0) if stems else None, rate))
+
+    def _on_song(self, _value):
+        self._forget()
+        song = self._song()
+        if song is None:
+            return
+        _title, folder, stems = song
+        self.part_menu.configure(values=stems or [" "])
+        self.part_var.set("drums" if "drums" in stems else (stems[0] if stems else ""))
+        self._set_box(self.other_bpm, None)
+        self.other_bpm.configure(placeholder_text="finding…")
+        self._show_speed()
+        self._estimate("other", lambda: borrow.song_mix(folder, stems))
+
+    def handle(self, kind, *args):
+        """An event from a background job, on the window's thread."""
+        if kind == "borrow-bpm":
+            which, value = args
+            box = self.this_bpm if which == "this" else self.other_bpm
+            box.configure(placeholder_text="BPM")
+            if not box.get().strip() and value:
+                self._set_box(box, value)
+            if not value:
+                self._say("Couldn't hear a steady beat in "
+                          f"{'this' if which == 'this' else 'that'} song. Type its tempo "
+                          "(AudioHero lists it on the track page), or leave the box empty to "
+                          "use the part at its own speed.")
+            self._show_speed()
+        elif kind == "borrow-ready":
+            info, audio, prepared = args
+            self.busy = False
+            self.go_btn.configure(state="normal")
+            self.prepared = prepared
+            try:
+                name = self.app.save_borrowed(self.edit, info, audio)
+            except Exception as err:
+                self._say(f"Couldn't save the part. ({err})", WARN)
+                return
+            self.edit = name
+            self._fill(info)
+            self.auto_var.set(False)
+            self.go_btn.configure(text="Update")
+            self.title("Adjust borrowed part")
+            lined = " (lined up for you)" if info.get("lined_up") else ""
+            self._say(f"Added as a new lane, offset {info['offset']:+.3f} s{lined}. Press Play in "
+                      "the main window to hear it. If the beats flam, nudge by 10 ms; if the "
+                      "bars feel shifted, try ±1 beat; then press Update.")
+        elif kind == "borrow-failed":
+            self.busy = False
+            self.go_btn.configure(state="normal")
+            self._say(args[0], WARN)
+
+    # ---------------------------------------------------------------- go
+
+    def _on_go(self):
+        if self.busy or self.app.mixer is None or self.app.folder != self.folder:
+            return
+        song = self._song()
+        stem = self.part_var.get().strip()
+        if song is None or not stem:
+            self._say("Pick a song and a part first.", WARN)
+            return
+        offset = parse_number(self.offset.get())
+        if offset is None:
+            self._say("The offset should be a number of seconds, like 0.12 or -0.5.", WARN)
+            return
+        this_bpm, other_bpm = self._bpms()
+        speed = self._speed()
+        auto = bool(self.auto_var.get())
+        mixer, own = self.app.mixer, set(borrow.own_stems(self.app.project))
+        rate, length = mixer.samplerate, mixer.length
+        song_audio = None
+        if auto:
+            stems = [s.source for s in mixer.stems if s.name in own]
+            song_audio = np.sum(stems, axis=0) if stems else None
+        beat = 60.0 / this_bpm if this_bpm and this_bpm > 0 else 0.5
+        source_folder = song[1]
+        key = (source_folder, stem, round(speed, 6), rate)
+        kept = self.prepared if self.prepared and self.prepared[0] == key else None
+        dialog, events = self, self.app._events
+        self.busy = True
+        self.go_btn.configure(state="disabled")
+        self._say("Matching the tempo and lining up the part…" if kept is None or auto
+                  else "Moving the part…")
+
+        def work():
+            try:
+                if kept is not None:
+                    prepared = kept[1]
+                else:
+                    audio, source_rate = borrow.read_stem(source_folder, stem)
+                    prepared = borrow.prepare(audio, source_rate, rate, speed)
+                chosen = offset
+                if auto and song_audio is not None:
+                    chosen = round(borrow.best_offset(
+                        borrow.place(prepared, 0, length), song_audio, rate, beat), 3)
+                part = borrow.place(prepared, int(round(chosen * rate)), length)
+                info = {"from": source_folder, "stem": stem,
+                        "this_bpm": this_bpm, "other_bpm": other_bpm,
+                        "speed": speed, "offset": chosen, "lined_up": bool(auto)}
+                events.put(("borrow-ready", dialog, info, part, (key, prepared)))
+            except Exception as err:
+                events.put(("borrow-failed", dialog,
+                            f"Couldn't make the part. ({type(err).__name__}: {err})"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_split_new(self):
+        types = " ".join("*" + ext for ext in separator.AUDIO_TYPES)
+        path = filedialog.askopenfilename(
+            parent=self, title="Pick the song to borrow from",
+            filetypes=[("Music", types), ("All files", "*.*")])
+        if not path:
+            return
+        app = self.app
+        model = separator.MODELS[app.model_label.get()]
+        folder = separator.project_dir(path, model, STEMS_DIR)
+        if os.path.normcase(os.path.abspath(folder)) == os.path.normcase(os.path.abspath(self.folder)):
+            self._say("That's the song that is open. Pick a different one.", WARN)
+            return
+        if separator.read_project(folder) is not None:
+            app.open_borrow_dialog(prefer=folder)   # split already: just pick it
+            return
+        self.destroy()
+        app._set_status(f"Splitting {os.path.basename(path)} to borrow from it. "
+                        "The window to add the part comes back when it's done.")
+        app._start_split(path, folder, model,
+                         then=lambda done, _project: app.open_borrow_dialog(prefer=done))

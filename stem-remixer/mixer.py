@@ -798,6 +798,11 @@ class Mixer:
         turned_down_by is the factor applied to avoid clipping (1.0 = none)."""
         return self._ceiling(self._render(section))
 
+    def render_plain(self) -> np.ndarray:
+        """The whole song with the current settings, at its own level (not
+        turned down if it goes over full scale): for making a borrowed part."""
+        return self._render()
+
     @staticmethod
     def _ceiling(audio: np.ndarray) -> tuple:
         peak = float(np.abs(audio).max(initial=0.0))

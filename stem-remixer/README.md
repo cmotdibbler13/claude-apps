@@ -47,6 +47,18 @@ open-source model from Meta. Nothing is uploaded.
   the file as it is, as one lane called "score", with no split and no model download. It is
   kept in `Stems/<file> [single]/` like a split, so your sections and mix come back next
   time. If the file changes, the app notices and reads it again.
+- **Add a part from another song.** **Add part…** borrows one part of another song (its
+  drums, say) as a new lane of the song that is open. Pick a song you have split before, or
+  **Split another song…** to pick any music file (it is split first, then the window comes
+  back). Pick the part, check the two tempos (the app finds them; type AudioHero's figure from
+  the track page if it is off), and press **Add**. The part is played faster or slower to match
+  this song's tempo without changing its pitch (a song at about half or double the tempo is
+  matched beat for every other beat), its beats are lined up with this song's, and it is cut or
+  padded to this song's length. The window stays open: nudge the offset by 10 ms if the beats
+  flam, or by a beat if the bar feels shifted, and press **Update** to hear it again. The
+  borrowed lane ("Drums +") mixes like any other, says where it came from, and has
+  **Adjust…** and **Remove** buttons. It is kept in this song's folder (`<part> (<song>).wav`,
+  and under "borrowed" in project.json), so it comes back when you reopen the song.
 - **EQ per stem.** The **EQ** button on a lane opens Low, Mid and High controls (up to 12 dB
   up or down); **Flat** clears them. A change is heard a second or two after you let go of the
   slider, because the whole stem is reworked. The button lights up when a stem has EQ on it.
