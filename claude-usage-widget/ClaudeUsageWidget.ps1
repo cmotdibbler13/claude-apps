@@ -103,6 +103,9 @@ $form.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'I
 
 $tip = New-Object System.Windows.Forms.ToolTip
 $tip.InitialDelay = 300; $tip.AutoPopDelay = 15000; $tip.ReshowDelay = 200
+# The strip never takes focus (WS_EX_NOACTIVATE), and a ToolTip only shows for the active
+# window unless ShowAlways is set - without this, hover does nothing until you click.
+$tip.ShowAlways = $true
 
 $fontLabel = New-Object System.Drawing.Font('Segoe UI', 8.5, [System.Drawing.FontStyle]::Regular)
 $fontValue = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
